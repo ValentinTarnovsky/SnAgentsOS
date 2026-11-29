@@ -8,6 +8,7 @@
  */
 import { useMemo, useState, type ReactNode } from 'react'
 import { Lexer, type Token, type Tokens } from 'marked'
+import { isTaskMarkerBlock } from '@shared/taskNote'
 import { Check, Copy } from 'lucide-react'
 import { copyText } from '../../lib/clipboard'
 import { safeHref } from '../../lib/chatModel'
@@ -164,6 +165,8 @@ function blocks(tokens: Token[], key: string): ReactNode[] {
         return
       }
       case 'html':
+        // The task marker of a task note (app 2.13.0) is the note's metadata, not its text.
+        if (isTaskMarkerBlock((tok as Tokens.HTML).raw)) return
         out.push(
           <p key={k} className="my-1 whitespace-pre-wrap">
             {(tok as Tokens.HTML).raw}

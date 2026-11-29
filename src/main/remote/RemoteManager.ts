@@ -51,7 +51,7 @@ import type {
   SecureModeStatus,
 } from '@shared/ipc-contract'
 import type { RemoteCtlAction, RemoteGitReply, RemoteGitRequest, RemoteHistorySession, RemoteNote, RemoteNotesReply, RemoteNotesRequest, RemotePaneMenu, RemotePaneStatus, RemotePlanReply, RemotePlanRequest, RemoteStateSnapshot } from '@shared/remote-protocol'
-import { WS_NOTE_PHONE_MAX, type WsNoteDoc, type WsNotesChangedEvt } from '@shared/ws-notes'
+import { WS_NOTE_PHONE_MAX, wireNoteMeta, type WsNoteDoc, type WsNotesChangedEvt } from '@shared/ws-notes'
 import type { WsNoteStore } from '../notes/WsNoteStore'
 import type { AgentProvider, ClaudePaneState, ConfigFile, PanePlan, PaneStatusEvt, RemoteSettings, ThemeTokens } from '@shared/types'
 import { isHistorySessionId } from '@shared/session-history'
@@ -1254,7 +1254,7 @@ export async function runNotesRequest(store: NotesRequestStore, req: RemoteNotes
   switch (req.op) {
     case 'list': {
       const res = await store.list(workspaceId)
-      return res.ok ? { ok: true, notes: res.notes } : { ok: false, error: 'invalid' }
+      return res.ok ? { ok: true, notes: res.notes.map(wireNoteMeta) } : { ok: false, error: 'invalid' }
     }
     case 'read': {
       const res = await store.read({ workspaceId, noteId })
@@ -1265,12 +1265,12 @@ export async function runNotesRequest(store: NotesRequestStore, req: RemoteNotes
       const cur = await store.read({ workspaceId, noteId })
       if (cur.ok ? Buffer.byteLength(cur.note.text, 'utf8') > WS_NOTE_PHONE_MAX : cur.error === 'too_large') return { ok: false, error: 'too_large' }
       const res = await store.write({ workspaceId, noteId, text: req.text, ...(req.baseRev !== undefined ? { baseRev: req.baseRev } : {}) })
-      if (res.ok) return { ok: true, note: res.note }
+      if (res.ok) return { ok: true, note: wireNoteMeta(res.note) }
       return { ok: false, error: res.error, ...(res.current ? { current: phoneNote(res.current) } : {}) }
     }
     case 'create': {
       const res = await store.create({ workspaceId, text: req.text ?? '' })
-      return res.ok ? { ok: true, note: res.note } : { ok: false, error: res.error }
+      return res.ok ? { ok: true, note: wireNoteMeta(res.note) } : { ok: false, error: res.error }
     }
     case 'delete': {
       const res = await store.delete({ workspaceId, noteId })
@@ -1281,11 +1281,14 @@ export async function runNotesRequest(store: NotesRequestStore, req: RemoteNotes
 }
 
 /**
- * A note as the phone gets it: never its path; one past WS_NOTE_PHONE_MAX
- * UTF-8 bytes travels cut there (whole characters) and read-only.
+ * A note as the phone gets it: never its path, only the meta fields its
+ * strict schema knows (wireNoteMeta: no `tasks`, app 2.13.0); one past
+ * WS_NOTE_PHONE_MAX UTF-8 bytes travels cut there (whole characters) and
+ * read-only.
  */
 export function phoneNote(doc: WsNoteDoc): RemoteNote {
-  const { path: _path, text, ...meta } = doc
+  const meta = wireNoteMeta(doc)
+  const text = doc.text
   const bytes = Buffer.from(text, 'utf8')
   if (bytes.length <= WS_NOTE_PHONE_MAX) return { ...meta, text }
   return { ...meta, text: bytes.subarray(0, WS_NOTE_PHONE_MAX).toString('utf8').replace(/�+$/, ''), readOnly: true }

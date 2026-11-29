@@ -444,6 +444,17 @@ app.whenReady().then(async()=>{
  v=await js("({conflict:smoke.has('[data-drawer=share-notes] [data-note-conflict]'),last:smoke.calls.notes.at(-1),saved:smoke.text('[data-drawer=share-notes] [data-note-saved]')})");
  ok(!v.conflict&&v.saved==='Guardada'&&v.last.op==='write'&&v.last.baseRev===undefined&&v.last.text.includes('z'),'Keep mine overwrites without the rev and clears the banner',v);
  await shot('share-26-notes-edit');
+ // App 2.13.0: a task note is its table for a guest who may write; picking a state writes the host's note.
+ await js("smoke.calls.notes.length=0;window.__tw=null;smoke.fakes.notes=r=>{const T='<!-- snagentsos:tasks {\\\"states\\\":[[\\\"Por hacer\\\",\\\"idle\\\"],[\\\"Hecho\\\",\\\"done\\\"]]} -->\\\\n# Sprint\\\\n\\\\n| Tarea | Estado |\\\\n| --- | --- |\\\\n| Uno | Por hacer |\\\\n';if(r.op==='list')return{ok:true,reply:{ok:true,notes:[{id:'n1',title:'Plan',updatedAt:Date.now()-60000,size:6,rev:'a'},{id:'t1',title:'Sprint',updatedAt:Date.now()-30000,size:T.length,rev:'t'}]}};if(r.op==='read')return{ok:true,reply:{ok:true,note:{id:r.noteId,title:'Sprint',updatedAt:1,size:T.length,rev:'t',text:T}}};if(r.op==='write'){window.__tw=r;return{ok:true,reply:{ok:true,note:{id:'t1',title:'Sprint',updatedAt:2,size:r.text.length,rev:'t2'}}}}return{ok:true,reply:{ok:true}}};0");
+ await js("smoke.linkEvt({t:'notesChanged',noteId:'t1'})");await settle(300);
+ await js("smoke.click('[data-shared-note=t1]')");await settle(400);
+ v=await js("({grid:smoke.has('[data-drawer=share-notes] [data-task-grid]'),ro:document.querySelector('[data-drawer=share-notes] [data-task-grid]')?.dataset.taskReadonly,rows:smoke.count('[data-drawer=share-notes] [data-task-row]'),marker:smoke.text('[data-drawer=share-notes] [data-note-preview]').includes('snagentsos'),toggle:document.querySelector('[data-drawer=share-notes] [data-note-tasks-toggle]')?.getAttribute('aria-pressed')})");
+ ok(v.grid&&v.ro==='false'&&v.rows===1&&!v.marker&&v.toggle==='true','a guest who may write gets a task note as its editable table',v);
+ await js("smoke.click('[data-drawer=share-notes] [data-task-state=\\\"0\\\"]')");await settle(200);
+ await js("smoke.click('[data-task-picker-option=\\\"Hecho\\\"]')");await settle(900);
+ v=await js("window.__tw");
+ ok(v&&v.noteId==='t1'&&v.baseRev==='t'&&v.text.includes('| Uno | Hecho |')&&v.text.startsWith('<!-- snagentsos:tasks'),'picking a state writes the host note with the rev it read',v);
+ await shot('share-213-task-note');
 
  // A live downgrade takes every extra away and closes the drawer.
  await js("smoke.link('connected',{perm:'type',scope:{kind:'workspace',label:'Team'},lastConnectedAt:2,host:{label:'Host PC',platform:'win32',app:'2.4.0'}});smoke.stateFull([smoke.sp('sp2',{type:'claude',title:'Agent',icon:'bot'}),smoke.sp('sp9',{type:'claude',title:'Claude 2',icon:'bot'})],{perm:'type',caps:{createPane:false,closePane:false,chat:false,notes:false,git:false},presets:undefined})");await settle(250);
@@ -454,7 +465,7 @@ app.whenReady().then(async()=>{
  await shot('share-final');
  const real=failures.filter(f=>!/Download the React DevTools/.test(f));
  if(real.length)throw new Error(real.join('\\n'));
- console.log('PASS: '+n+' share guest UI checks (join with preview, name and password wait, host-size fit at 6px+ or scroll, no pty resize, view read-only, type refusals with Esc allowed, OSC 52 and titles swallowed, OSC 8 and URL confirm, host-typing strip, backpressure, overlay focus and Ctrl+1, config clean, end reasons, es/en, light/dark; S5 New and Close console, read-only Chat, Notes and Changes, downgrade; 2.6 read-only Files, Notes editing); screenshots '+__dirname);w.destroy();app.quit();
+ console.log('PASS: '+n+' share guest UI checks (join with preview, name and password wait, host-size fit at 6px+ or scroll, no pty resize, view read-only, type refusals with Esc allowed, OSC 52 and titles swallowed, OSC 8 and URL confirm, host-typing strip, backpressure, overlay focus and Ctrl+1, config clean, end reasons, es/en, light/dark; S5 New and Close console, read-only Chat, Notes and Changes, downgrade; 2.6 read-only Files, Notes editing; 2.13 task note table); screenshots '+__dirname);w.destroy();app.quit();
 }).catch(e=>{console.error(e);app.exit(1)});
 `)
 if (process.env.SHARE_UI_BUNDLE_ONLY) {
