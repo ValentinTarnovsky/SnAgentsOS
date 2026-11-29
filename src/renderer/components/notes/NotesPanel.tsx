@@ -7,9 +7,14 @@
  * Keep mine (overwrite). "Insert path" types the note's path into the console
  * so an agent can read it. `snaos notes open` (app 2.3.0) asks for a note
  * through `useSidePanels.noteRequest`.
+ *
+ * Task mode (app 2.13.0, taskNote.ts): a note can show as a table of tasks
+ * with a state each. The toggle adds or removes the task marker; a task note
+ * keeps its own mode, and its third mode is the table (TaskNoteView) instead
+ * of the preview. "New task table" creates one.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Columns2, Eye, FileInput, FilePlus2, FolderOpen, NotebookPen, PencilLine, Search, Trash2 } from 'lucide-react'
+import { Columns2, Eye, FileInput, FilePlus2, FolderOpen, ListPlus, ListTodo, NotebookPen, PencilLine, Search, Table2, Trash2 } from 'lucide-react'
 import type { Workspace } from '@shared/types'
 import type { WsNoteDoc, WsNoteMeta } from '@shared/ws-notes'
 import { formatAgeShort } from '@shared/agents'
@@ -25,14 +30,18 @@ import { MarkdownDoc } from '@/components/ui/MarkdownDoc'
 import { CodeEditor } from '@/components/editor/CodeEditor'
 import { useEditorLook } from '@/components/editor/useEditorLook'
 import { NOTE_SAVE_DEBOUNCE_MS, loadNoteMode as loadMode, noteStorage as storage, saveNoteMode, type NoteMode as Mode } from './noteMode'
+import { TaskNoteView } from './TaskNoteView'
+import { useTaskNote } from './useTaskNote'
 
 const lastKey = (wsId: string): string => `snagentsos.notes.${wsId}.last`
 
 interface Open {
   id: string
-  /** Bumped on every (re)load: a new editor document. */
+  /**
+   * Bumped on every (re)load: a new editor document. The editor starts from
+   * the current text, so leaving Preview keeps what was typed (app 2.13.0).
+   */
   seq: number
-  initial: string
   rev: string
   path?: string
 }
@@ -83,7 +92,7 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
       dirty.current = false
       setConflict(null)
       setText(res.note.text)
-      setOpen({ id: noteId, seq: ++seq.current, initial: res.note.text, rev: res.note.rev, path: res.note.path })
+      setOpen({ id: noteId, seq: ++seq.current, rev: res.note.rev, path: res.note.path })
       try {
         storage()?.setItem(lastKey(wsId), noteId)
       } catch {
@@ -222,6 +231,8 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
     timer.current = setTimeout(() => void save(), NOTE_SAVE_DEBOUNCE_MS)
   }
 
+  const tasks = useTaskNote(text, textRef, onChange)
+
   const pick = async (noteId: string): Promise<void> => {
     if (open?.id === noteId) return
     const mine = ++nav.current
@@ -231,9 +242,9 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
     await load(noteId, stale)
   }
 
-  const create = async (): Promise<void> => {
+  const create = async (asTasks = false): Promise<void> => {
     await save()
-    const res = await window.snApi.wsNotes.create({ workspaceId: wsId, text: '' }).catch(() => null)
+    const res = await window.snApi.wsNotes.create({ workspaceId: wsId, text: asTasks ? tasks.starter() : '' }).catch(() => null)
     if (!res?.ok) {
       toast.error(t('wsnotes.saveFailed'))
       return
@@ -241,7 +252,7 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
     setFilter('')
     await refresh()
     await load(res.note.id)
-    if (mode === 'preview') setModeSaved('split')
+    if (!asTasks && mode === 'preview') setModeSaved('split')
   }
 
   const remove = async (): Promise<void> => {
@@ -266,6 +277,10 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
     saveNoteMode(next)
   }
 
+  // A task note has its own mode (it opens on its table).
+  const viewMode = tasks.isTask ? tasks.taskMode : mode
+  const setView = (next: Mode): void => (tasks.isTask ? tasks.setTaskMode(next) : setModeSaved(next))
+
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase()
     return q ? notes.filter((n) => (n.title || t('wsnotes.untitled')).toLowerCase().includes(q)) : notes
@@ -280,9 +295,9 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
       <button
         type="button"
         aria-label={label}
-        aria-pressed={mode === m}
-        onClick={() => setModeSaved(m)}
-        className={cn('flex h-7 w-7 items-center justify-center rounded-btn transition-colors', mode === m ? 'bg-accent-violet/20 text-text-primary' : 'text-text-secondary hover:bg-card hover:text-text-primary')}
+        aria-pressed={viewMode === m}
+        onClick={() => setView(m)}
+        className={cn('flex h-7 w-7 items-center justify-center rounded-btn transition-colors', viewMode === m ? 'bg-accent-violet/20 text-text-primary' : 'text-text-secondary hover:bg-card hover:text-text-primary')}
         data-notes-mode={m}
       >
         <Icon size={14} />
@@ -320,6 +335,11 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
                 <FilePlus2 size={15} />
               </button>
             </Tooltip>
+            <Tooltip label={t('wsnotes.tasks.newTasks')} side="bottom">
+              <button type="button" aria-label={t('wsnotes.tasks.newTasks')} onClick={() => void create(true)} className={iconBtn} data-notes-new-tasks>
+                <ListPlus size={15} />
+              </button>
+            </Tooltip>
           </div>
           <div role="listbox" aria-label={t('wsnotes.title')} className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
             {shown.length === 0 ? (
@@ -338,7 +358,10 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
                   )}
                   data-note-row={n.id}
                 >
-                  <span className={cn('w-full truncate text-[13px]', !n.title && 'italic text-text-secondary')}>{n.title || t('wsnotes.untitled')}</span>
+                  <span className="flex w-full min-w-0 items-center gap-1.5">
+                    {n.tasks && <ListTodo size={13} className="shrink-0 text-text-secondary" aria-label={t('wsnotes.tasks.listBadge')} data-note-tasks />}
+                    <span className={cn('min-w-0 flex-1 truncate text-[13px]', !n.title && 'italic text-text-secondary')}>{n.title || t('wsnotes.untitled')}</span>
+                  </span>
                   <span className="text-[10px] text-text-secondary">{formatAgeShort(Math.max(0, now - n.updatedAt), lang)}</span>
                 </button>
               ))
@@ -357,8 +380,20 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
                 </span>
                 {modeBtn('edit', t('wsnotes.modeEdit'), PencilLine)}
                 {modeBtn('split', t('wsnotes.modeSplit'), Columns2)}
-                {modeBtn('preview', t('wsnotes.modePreview'), Eye)}
+                {tasks.isTask ? modeBtn('preview', t('wsnotes.tasks.modeTable'), Table2) : modeBtn('preview', t('wsnotes.modePreview'), Eye)}
                 <span className="mx-1 h-4 w-px bg-border" />
+                <Tooltip label={t('wsnotes.tasks.toggle')} side="bottom">
+                  <button
+                    type="button"
+                    aria-label={t('wsnotes.tasks.toggle')}
+                    aria-pressed={tasks.isTask}
+                    onClick={tasks.toggleTasks}
+                    className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-btn transition-colors', tasks.isTask ? 'bg-accent-violet/20 text-text-primary' : 'text-text-secondary hover:bg-card hover:text-text-primary')}
+                    data-note-tasks-toggle
+                  >
+                    <ListTodo size={14} />
+                  </button>
+                </Tooltip>
                 <Tooltip label={t('wsnotes.insertPath')} side="bottom">
                   <button
                     type="button"
@@ -398,11 +433,11 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
                 </div>
               )}
               <div className="flex min-h-0 flex-1">
-                {mode !== 'preview' && (
-                  <div className={cn('min-h-0 min-w-0', mode === 'split' ? 'w-1/2 border-r border-border' : 'flex-1')}>
+                {viewMode !== 'preview' && (
+                  <div className={cn('min-h-0 min-w-0', viewMode === 'split' ? 'w-1/2 border-r border-border' : 'flex-1')}>
                     <CodeEditor
                       docKey={`${open.id}:${open.seq}`}
-                      initialText={open.initial}
+                      initialText={text}
                       fileName="note.md"
                       gutters={false}
                       wrap
@@ -413,12 +448,19 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
                       fontSize={look.fontSize}
                       onChange={onChange}
                       onSave={() => void save()}
+                      onView={tasks.onView}
                     />
                   </div>
                 )}
-                {mode !== 'edit' && (
-                  <div className={cn('min-h-0 min-w-0 overflow-y-auto px-5 py-3', mode === 'split' ? 'w-1/2' : 'flex-1')} data-note-preview>
-                    {text.trim() ? <MarkdownDoc text={text} /> : <p className="text-xs text-text-secondary">{t('wsnotes.previewEmpty')}</p>}
+                {viewMode !== 'edit' && (
+                  <div className={cn('min-h-0 min-w-0 overflow-y-auto px-5 py-3', viewMode === 'split' ? 'w-1/2' : 'flex-1')} data-note-preview>
+                    {tasks.isTask ? (
+                      <TaskNoteView text={text} docKey={`${open.id}:${open.seq}`} onText={tasks.applyText} renderMarkdown={(md) => <MarkdownDoc text={md} />} />
+                    ) : text.trim() ? (
+                      <MarkdownDoc text={text} />
+                    ) : (
+                      <p className="text-xs text-text-secondary">{t('wsnotes.previewEmpty')}</p>
+                    )}
                   </div>
                 )}
               </div>
@@ -427,10 +469,16 @@ export default function NotesPanel({ workspace }: { workspace: Workspace }) {
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <NotebookPen size={28} className="text-text-secondary/60" />
               <p className="max-w-xs text-xs text-text-secondary">{t('wsnotes.intro')}</p>
-              <button type="button" onClick={() => void create()} className="flex items-center gap-1.5 rounded-btn bg-accent-violet px-3 py-1.5 text-xs font-medium text-white" data-notes-first>
-                <FilePlus2 size={14} />
-                {t('wsnotes.new')}
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button type="button" onClick={() => void create()} className="flex items-center gap-1.5 rounded-btn bg-accent-violet px-3 py-1.5 text-xs font-medium text-white" data-notes-first>
+                  <FilePlus2 size={14} />
+                  {t('wsnotes.new')}
+                </button>
+                <button type="button" onClick={() => void create(true)} className="flex items-center gap-1.5 rounded-btn border border-border px-3 py-1.5 text-xs text-text-primary transition-colors hover:bg-card" data-notes-first-tasks>
+                  <ListPlus size={14} />
+                  {t('wsnotes.tasks.newTasks')}
+                </button>
+              </div>
             </div>
           )}
         </section>

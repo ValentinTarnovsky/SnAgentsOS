@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Columns2, Eye, FilePlus2, Loader2, PencilLine, Trash2 } from 'lucide-react'
+import { Columns2, Eye, FilePlus2, ListPlus, ListTodo, Loader2, PencilLine, Table2, Trash2 } from 'lucide-react'
 import { formatAgeShort } from '@shared/agents'
 import type { RemoteNote } from '@shared/remote-protocol'
 import type { ShareGuestNotesReq, ShareGuestNotesRes, ShareLinkView } from '@shared/share-guest'
 import type { WsNoteMeta } from '@shared/ws-notes'
+import { isTaskNote } from '@shared/taskNote'
 import { useLang, useT, type MessageKey } from '@/i18n'
 import { cn } from '@/lib/cn'
 import { toast } from '@/lib/toast'
@@ -14,6 +15,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { CodeEditor } from '@/components/editor/CodeEditor'
 import { useEditorLook } from '@/components/editor/useEditorLook'
 import { NOTE_SAVE_DEBOUNCE_MS, loadNoteMode, saveNoteMode, type NoteMode } from '@/components/notes/noteMode'
+import { TaskNoteView } from '@/components/notes/TaskNoteView'
+import { useTaskNote } from '@/components/notes/useTaskNote'
 import { SharedMarkdown } from './chat/Markdown'
 
 type Err = 'noReply' | 'gone' | 'failed'
@@ -34,9 +37,11 @@ const ERR_KEY: Record<Err, MessageKey> = {
 
 interface Open {
   id: string
-  /** Bumped on every (re)load: a new editor document. */
+  /**
+   * Bumped on every (re)load: a new editor document. The editor starts from
+   * the current text, so leaving Preview keeps what was typed (app 2.13.0).
+   */
   seq: number
-  initial: string
   rev: string
   /** Only its start came (past 40000 bytes): never editable from a share. */
   partial: boolean
@@ -52,6 +57,10 @@ interface Open {
  * (Reload / Keep mine). A long note (only its start came) stays read-only.
  * A `notesChanged` reloads the list, and the open note when it is clean (the
  * echo of its own save is skipped by rev).
+ *
+ * A task note (app 2.13.0, taskNote.ts) shows as its table, as on the host:
+ * editable with `notesWrite`, else read-only. The text crosses as Markdown,
+ * so an older host keeps working with it.
  */
 export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: ShareLinkView; hostLabel: string; canWrite?: boolean }) {
   const t = useT()
@@ -128,7 +137,7 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
       setConflict(false)
       if (n) {
         setText(n.text ?? '')
-        setOpen({ id, seq: ++docSeq.current, initial: n.text ?? '', rev: n.rev, partial: n.readOnly === true })
+        setOpen({ id, seq: ++docSeq.current, rev: n.rev, partial: n.readOnly === true })
       } else setOpen(null)
     },
     [request],
@@ -226,9 +235,11 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
     timer.current = setTimeout(() => void save(), NOTE_SAVE_DEBOUNCE_MS)
   }
 
-  const create = async (): Promise<void> => {
+  const tasks = useTaskNote(text, textRef, onChange)
+
+  const create = async (asTasks = false): Promise<void> => {
     await save()
-    const res = await request({ op: 'create', text: '' })
+    const res = await request({ op: 'create', text: asTasks ? tasks.starter() : '' })
     if (!alive.current) return
     const id = res.ok && res.reply?.ok ? res.reply.note?.id : undefined
     if (!id) {
@@ -238,7 +249,7 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
     await loadList()
     setOpenId(id)
     void loadNote(id)
-    if (mode === 'preview') setModeSaved('split')
+    if (!asTasks && mode === 'preview') setModeSaved('split')
   }
 
   const remove = async (): Promise<void> => {
@@ -265,6 +276,11 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
     saveNoteMode(next)
   }
 
+  // A task note has its own mode (it opens on its table).
+  const viewMode = tasks.isTask ? tasks.taskMode : mode
+  const setView = (next: NoteMode): void => (tasks.isTask ? tasks.setTaskMode(next) : setModeSaved(next))
+  const sharedMd = (md: string) => <SharedMarkdown text={md} onLink={(href) => confirmLink(href, hostLabel)} />
+
   const editable = canWrite && !!open && !open.partial
   const now = Date.now()
   const current = openId ? notes?.find((n) => n.id === openId) : undefined
@@ -275,9 +291,9 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
       <button
         type="button"
         aria-label={label}
-        aria-pressed={mode === m}
-        onClick={() => setModeSaved(m)}
-        className={cn('flex h-7 w-7 items-center justify-center rounded-btn transition-colors', mode === m ? 'bg-accent-violet/20 text-text-primary' : 'text-text-secondary hover:bg-card hover:text-text-primary')}
+        aria-pressed={viewMode === m}
+        onClick={() => setView(m)}
+        className={cn('flex h-7 w-7 items-center justify-center rounded-btn transition-colors', viewMode === m ? 'bg-accent-violet/20 text-text-primary' : 'text-text-secondary hover:bg-card hover:text-text-primary')}
         data-notes-mode={m}
       >
         <Icon size={14} />
@@ -300,6 +316,18 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
               <FilePlus2 size={14} />
               {t('wsnotes.new')}
             </button>
+            <Tooltip label={t('wsnotes.tasks.newTasks')} side="bottom">
+              <button
+                type="button"
+                aria-label={t('wsnotes.tasks.newTasks')}
+                onClick={() => void create(true)}
+                disabled={liveKey === null}
+                className="flex h-7 w-7 items-center justify-center rounded-btn text-text-secondary transition-colors hover:bg-card hover:text-text-primary disabled:opacity-40"
+                data-shared-notes-new-tasks
+              >
+                <ListPlus size={15} />
+              </button>
+            </Tooltip>
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-y-auto py-1" data-shared-notes-list>
@@ -361,8 +389,20 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
               </span>
               {modeBtn('edit', t('wsnotes.modeEdit'), PencilLine)}
               {modeBtn('split', t('wsnotes.modeSplit'), Columns2)}
-              {modeBtn('preview', t('wsnotes.modePreview'), Eye)}
+              {tasks.isTask ? modeBtn('preview', t('wsnotes.tasks.modeTable'), Table2) : modeBtn('preview', t('wsnotes.modePreview'), Eye)}
               <span className="mx-1 h-4 w-px bg-border" />
+              <Tooltip label={t('wsnotes.tasks.toggle')} side="bottom">
+                <button
+                  type="button"
+                  aria-label={t('wsnotes.tasks.toggle')}
+                  aria-pressed={tasks.isTask}
+                  onClick={tasks.toggleTasks}
+                  className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-btn transition-colors', tasks.isTask ? 'bg-accent-violet/20 text-text-primary' : 'text-text-secondary hover:bg-card hover:text-text-primary')}
+                  data-note-tasks-toggle
+                >
+                  <ListTodo size={14} />
+                </button>
+              </Tooltip>
               <Tooltip label={t('wsnotes.delete')} side="bottom">
                 <button type="button" aria-label={t('wsnotes.delete')} onClick={() => setConfirmDelete(true)} className={cn(iconBtn, 'hover:text-state-error')} data-note-delete>
                   <Trash2 size={14} />
@@ -389,11 +429,11 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
               </div>
             )}
             <div className="flex min-h-0 flex-1">
-              {mode !== 'preview' && (
-                <div className={cn('min-h-0 min-w-0', mode === 'split' ? 'w-1/2 border-r border-border' : 'flex-1')}>
+              {viewMode !== 'preview' && (
+                <div className={cn('min-h-0 min-w-0', viewMode === 'split' ? 'w-1/2 border-r border-border' : 'flex-1')}>
                   <CodeEditor
                     docKey={`${open.id}:${open.seq}`}
-                    initialText={open.initial}
+                    initialText={text}
                     fileName="note.md"
                     gutters={false}
                     wrap
@@ -404,12 +444,19 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
                     fontSize={look.fontSize}
                     onChange={onChange}
                     onSave={() => void save()}
+                    onView={tasks.onView}
                   />
                 </div>
               )}
-              {mode !== 'edit' && (
-                <div className={cn('min-h-0 min-w-0 overflow-y-auto px-5 py-3', mode === 'split' ? 'w-1/2' : 'flex-1')} data-note-preview>
-                  {text.trim() ? <SharedMarkdown text={text} onLink={(href) => confirmLink(href, hostLabel)} /> : <p className="text-xs text-text-secondary">{t('wsnotes.previewEmpty')}</p>}
+              {viewMode !== 'edit' && (
+                <div className={cn('min-h-0 min-w-0 overflow-y-auto px-5 py-3', viewMode === 'split' ? 'w-1/2' : 'flex-1')} data-note-preview>
+                  {tasks.isTask ? (
+                    <TaskNoteView text={text} docKey={`${open.id}:${open.seq}`} onText={tasks.applyText} renderMarkdown={sharedMd} />
+                  ) : text.trim() ? (
+                    sharedMd(text)
+                  ) : (
+                    <p className="text-xs text-text-secondary">{t('wsnotes.previewEmpty')}</p>
+                  )}
                 </div>
               )}
             </div>
@@ -421,7 +468,11 @@ export function SharedNotesView({ link, hostLabel, canWrite = false }: { link: S
                 {t(canWrite ? 'shareGuest.notes.partialNoEdit' : 'shareGuest.notes.partial')}
               </p>
             )}
-            <SharedMarkdown text={note.text ?? ''} onLink={(href) => confirmLink(href, hostLabel)} />
+            {!note.readOnly && isTaskNote(note.text ?? '') ? (
+              <TaskNoteView text={note.text ?? ''} docKey={`${note.id}:${open.seq}`} readOnly onText={() => undefined} renderMarkdown={sharedMd} />
+            ) : (
+              sharedMd(note.text ?? '')
+            )}
           </div>
         )}
       </div>

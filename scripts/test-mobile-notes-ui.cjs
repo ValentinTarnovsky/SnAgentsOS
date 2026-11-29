@@ -127,6 +127,12 @@ window.result = (async () => {
  await until(() => !!q('[data-ws-note-readonly]'), 'a long note says it is read-only');
  check(!q('[data-ws-note-edit]'), 'and has no Edit');
 
+ // A task note (app 2.13.0): the phone shows its table as Markdown, never the task marker.
+ notes.tasks = { id: 'tasks', title: 'Sprint', updatedAt: Date.now() + 2000, size: 99, rev: 'r10', text: '<!-- snagentsos:tasks {"states":[["Hecho","done"]]} -->\\n# Sprint\\n\\n| Tarea | Estado |\\n| --- | --- |\\n| Uno | Hecho |\\n' };
+ flushSync(() => useWsNotes.setState({ noteId: 'tasks' }));
+ await until(() => !!q('[data-ws-note-view] table'), 'a task note opens');
+ check(!q('[data-ws-note-view]').textContent.includes('snagentsos') && q('[data-ws-note-view] table').textContent.includes('Hecho') && q('[data-ws-note-view] [role=heading]')?.textContent === 'Sprint', 'a task note shows its heading and table, not the marker');
+
  // The PC does not answer.
  offline = true;
  flushSync(() => useWsNotes.setState({ noteId: null }));

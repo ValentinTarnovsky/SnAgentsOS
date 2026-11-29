@@ -29,6 +29,7 @@ async function main() {
   check(shared.noteTitle('\n\n  - **tarea** uno\n') === '- tarea uno', 'else the first non-empty line, without markdown marks')
   check(shared.noteTitle('') === '' && shared.noteTitle('\n \n') === '', 'an empty note has no title')
   check(shared.noteTitle('# ' + 'x'.repeat(200)).length === 80, 'titles are clipped to 80')
+  check(shared.noteTitle('<!-- snagentsos:tasks {"states":[]} -->\n# Sprint') === 'Sprint', 'an HTML comment line (the task marker, app 2.13.0) is never the title')
   check(shared.isNoteId('ws-1a2b3c4d') && !shared.isNoteId('../x') && !shared.isNoteId('a/b') && !shared.isNoteId('') && !shared.isNoteId('x'.repeat(65)) && !shared.isNoteId(5), 'ids are plain ASCII names')
 
   // --- the store ---
@@ -120,13 +121,34 @@ async function main() {
   check((await rn({ op: 'write', noteId: rid, text: 'corta' })).error === 'too_large' && (await store.read({ workspaceId: 'w9', noteId: rid })).note.text.length === 50000, 'a note bigger than 40000 bytes on disk is never overwritten from a remote (it only saw its start)')
   check((await rn({ op: 'delete', noteId: rid })).ok && (await rn({ op: 'read', noteId: rid })).error === 'not_found', 'a remote delete')
 
+  // Task notes (app 2.13.0): the desktop's list marks them; phones and share guests never get the flag (strict schemas).
+  const taskText = '<!-- snagentsos:tasks {"states":[["Hecho","done"]]} -->\n# Sprint\n\n| Tarea | Estado |\n| --- | --- |\n'
+  res = await store.create({ workspaceId: 'w9', text: taskText })
+  check(res.ok && res.note.tasks === true && res.note.title === 'Sprint', 'a task note is flagged in its meta and titled by its heading')
+  const tid = res.note.id
+  check((await store.list('w9')).notes.find((n) => n.id === tid).tasks === true && (await store.read({ workspaceId: 'w9', noteId: tid })).note.tasks === true, 'list and read flag it too')
+  res = await store.create({ workspaceId: 'w9', text: '# plain' })
+  check(res.ok && !('tasks' in res.note), 'a plain note has no flag')
+  const remoteList = await rn({ op: 'list' })
+  check(remoteList.ok && remoteList.notes.length === 2 && remoteList.notes.every((n) => !('tasks' in n)), 'a remote list has no tasks flag')
+  const remoteRead = await rn({ op: 'read', noteId: tid })
+  check(remoteRead.ok && !('tasks' in remoteRead.note) && remoteRead.note.text === taskText, 'a remote read has no flag, the marker travels in the text')
+  const remoteWrite = await rn({ op: 'write', noteId: tid, text: taskText + '| A | Hecho |\n', baseRev: remoteRead.note.rev })
+  check(remoteWrite.ok && !('tasks' in remoteWrite.note), 'nor a remote write answer')
+  const remoteMade = await rn({ op: 'create', text: taskText })
+  check(remoteMade.ok && !('tasks' in remoteMade.note), 'nor a remote create answer')
+  const { parseShareHostMsg } = load('src/shared/share-protocol-schemas.ts')
+  const hostList = (notes) => parseShareHostMsg(JSON.stringify({ t: 'notesRes', id: 'q1', ok: true, notes })).ok
+  check(hostList(remoteList.notes), 'a share guest parses that list')
+  check(!hostList(remoteList.notes.map((n) => ({ ...n, tasks: true }))), 'while a list with the flag would break the guest link (why it never travels)')
+
   const { parseRemoteClientMsg } = load('src/shared/remote-protocol-schemas.ts')
   const msg = (o) => parseRemoteClientMsg(JSON.stringify({ v: 1, type: 'notesReq', id: 'r1', workspaceId: 'w1', ...o }))
   check(!!msg({ op: 'list' }) && !!msg({ op: 'read', noteId: 'n-1' }) && !!msg({ op: 'write', noteId: 'n-1', text: 'hola', baseRev: '1-3' }), 'notesReq: list, read and write parse')
   check(!msg({ op: 'read', noteId: '../x' }) && !msg({ op: 'list', workspaceId: '..\\w' }) && !msg({ op: 'nuke' }) && !msg({ op: 'write', noteId: 'n-1', text: 'x'.repeat(40001) }), 'notesReq refuses path-like ids, unknown ops and text over the phone limit')
 
   fs.rmSync(tmp, { recursive: true, force: true })
-  console.log(`PASS: ${checks} workspace notes checks (titles, ids, store: list, read, write, rev conflicts, BOM, 1 MB, create, delete to trash, prune, 30-day purge; phone note and notesReq schema)`)
+  console.log(`PASS: ${checks} workspace notes checks (titles, ids, store: list, read, write, rev conflicts, BOM, 1 MB, create, delete to trash, prune, 30-day purge; phone note and notesReq schema; task notes flagged on the desktop only)`)
 }
 
 main().catch((e) => { console.error(e); process.exit(1) })

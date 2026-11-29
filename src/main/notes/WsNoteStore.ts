@@ -24,6 +24,7 @@ import {
   type WsNotesChangedEvt,
   type WsNotesListRes,
 } from '@shared/ws-notes'
+import { isTaskNote } from '@shared/taskNote'
 import { writeAtomic } from '../fsAtomic'
 
 /** Bytes read from the top of a note to find its title for the list. */
@@ -98,7 +99,7 @@ export class WsNoteStore {
     } finally {
       await handle.close()
     }
-    return { id: noteId, title: noteTitle(head), updatedAt: Math.floor(st.mtimeMs), size: st.size, rev: noteRev(st.mtimeMs, st.size) }
+    return { id: noteId, title: noteTitle(head), updatedAt: Math.floor(st.mtimeMs), size: st.size, rev: noteRev(st.mtimeMs, st.size), ...(isTaskNote(head) ? { tasks: true as const } : {}) }
   }
 
   private async doc(workspaceId: string, noteId: string): Promise<WsNoteDoc | null> {
@@ -112,7 +113,8 @@ export class WsNoteStore {
     if (!st.isFile()) return null
     if (st.size > WS_NOTE_MAX_BYTES) throw Object.assign(new Error('too large'), { code: 'TOO_LARGE' })
     const text = stripBom(await fsp.readFile(file, 'utf8'))
-    return { id: noteId, title: noteTitle(text), updatedAt: Math.floor(st.mtimeMs), size: st.size, rev: noteRev(st.mtimeMs, st.size), text, path: file }
+    const tasks = isTaskNote(text) ? { tasks: true as const } : {}
+    return { id: noteId, title: noteTitle(text), updatedAt: Math.floor(st.mtimeMs), size: st.size, rev: noteRev(st.mtimeMs, st.size), ...tasks, text, path: file }
   }
 
   async read(req: unknown): Promise<WsNoteResult<{ note: WsNoteDoc }>> {

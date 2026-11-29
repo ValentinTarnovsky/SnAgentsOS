@@ -24,6 +24,12 @@ export interface WsNoteMeta {
   size: number
   /** Version of the file on disk (mtime and size): a write with another `baseRev` is a conflict. */
   rev: string
+  /**
+   * A task note (app 2.13.0, taskNote.ts): it starts with the task marker.
+   * Desktop only: wireNoteMeta drops it from what a phone or a share guest
+   * gets, their schemas are strict.
+   */
+  tasks?: true
 }
 
 export interface WsNoteDoc extends WsNoteMeta {
@@ -65,9 +71,13 @@ export interface WsNotesChangedEvt {
   rev?: string
 }
 
-/** The title of a note: its first heading, else its first non-empty line, plain and clipped. */
+/** A line that is a whole HTML comment, like the task marker (taskNote.ts): never a title. */
+const COMMENT_LINE_RE = /^\s*<!--[\s\S]*-->\s*$/
+
+/** The title of a note: its first heading, else its first non-empty line, plain and clipped. HTML comment lines are skipped. */
 export function noteTitle(text: string): string {
   for (const raw of text.split(/\r?\n/, 200)) {
+    if (COMMENT_LINE_RE.test(raw)) continue
     const line = raw.replace(/^\s{0,3}#{1,6}\s+/, '').replace(/[*_`~>]/g, '').replace(/\s+/g, ' ').trim()
     if (!line) continue
     if (line.length <= WS_NOTE_TITLE_MAX) return line
@@ -82,6 +92,14 @@ export function noteTitle(text: string): string {
 /** The rev of a file version (mtime and size). */
 export function noteRev(mtimeMs: number, size: number): string {
   return `${Math.floor(mtimeMs)}-${size}`
+}
+
+/**
+ * A note's meta as it travels to a phone or a share guest: only the fields
+ * their strict schemas know (an older app rejects a message with more).
+ */
+export function wireNoteMeta(m: WsNoteMeta): WsNoteMeta {
+  return { id: m.id, title: m.title, updatedAt: m.updatedAt, size: m.size, rev: m.rev }
 }
 
 export function isNoteId(v: unknown): v is string {
