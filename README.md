@@ -4,49 +4,127 @@
 
 # SnAgentsOS
 
-**A personal command center for AI coding agents and terminals, on desktop and phone.**
-Open *sets* of multiple terminals and AI CLI sessions (Claude Code, Codex, custom) in a draggable mosaic: a branded, multi-agent workspace from the `Sn` brand.
+**A command center for AI coding agents and terminals, on your desktop and your phone.**
 
-*Engineered in silence.*
+Run Claude Code, Codex and plain shells side by side in a tiling mosaic, see at a glance which agent is working, finished or waiting for you, and answer it from the PC or from your phone.
 
+[![Latest release](https://img.shields.io/github/v/release/ValentinTarnovsky/SnAgentsOS?color=6366f1&label=release)](https://github.com/ValentinTarnovsky/SnAgentsOS/releases/latest)
 [![CI](https://github.com/ValentinTarnovsky/SnAgentsOS/actions/workflows/ci.yml/badge.svg)](https://github.com/ValentinTarnovsky/SnAgentsOS/actions/workflows/ci.yml)
 [![Release](https://github.com/ValentinTarnovsky/SnAgentsOS/actions/workflows/release.yml/badge.svg)](https://github.com/ValentinTarnovsky/SnAgentsOS/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366f1.svg)](./LICENSE)
+![Windows | macOS | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155.svg)
+
+[**Download**](https://github.com/ValentinTarnovsky/SnAgentsOS/releases/latest) · [Features](#features) · [Quick start](#quick-start) · [CLI](#automation-with-snaos) · [Development](#development)
+
+*Engineered in silence.*
 
 </div>
 
 ![SnAgentsOS](docs/screenshot.png)
 
----
+<p align="center"><sub>One workspace, four consoles: a Claude Code agent writing a rate limiter, another one that finished the tests, Codex reviewing the billing code and a PowerShell running the suite.</sub></p>
 
 > **Status:** `v2.13.0`, stable. Upgrading from a 1.x version? Your data moves over by itself, see [Upgrading from 1.x](#upgrading-from-1x). Built in public as a VibeCoding showcase, open source under MIT.
 
-## What it is
+## Why SnAgentsOS
 
-A collapsible sidebar lists **workspaces** (not chats). Opening a workspace shows a **tiling mosaic** of real shells (PowerShell on Windows, zsh/bash on macOS/Linux) and AI CLI panes. Each workspace remembers its directory, its panes, and its exact grid layout. Reusable **models** (agent presets) let you launch N sessions of Claude Code / Codex / any custom command in one click, and reusable **connection profiles** can SSH into a box and log in automatically before the model even starts.
+Running several coding agents at once gets messy fast: one terminal per agent, no idea which one is stuck on a permission prompt, and nothing you can do about it once you leave the desk. SnAgentsOS keeps them in one window and tells you which ones need you.
+
+- **Workspaces, not chats.** A workspace is a folder plus its consoles and their exact grid. Open it and everything is where you left it, scrollback included.
+- **Agents first.** Claude Code and Codex get live status, attention lists and notifications, on the desktop and on the phone.
+- **Runs on your machine.** Real shells and the agent CLIs you already use, with your own logins. No account to create: phones and other PCs connect straight to your PC over your LAN or Tailscale.
 
 ## Features
 
-- 🖥️ **Real terminals**: true PTYs via `node-pty` + `xterm.js` on the Canvas renderer (WebGL opt-in), Unicode 11 widths, scrollback that survives a restart, an exit card with in-place restart, and PowerShell shell integration (prompt marks, jumps, per-command exit codes, copy output).
-- 🧩 **Tiling mosaic**: a fixed, drag-to-reorder grid (1 to 12 panes). Maximize a pane, reorder by dragging its header, middle-click to close. Layout is saved per workspace.
-- 🤖 **Models**: Shell / Claude Code / Codex out of the box. Define your own custom AI CLIs (command, args, env, default directory) in Settings.
-- 🔌 **Connection profiles**: reusable pre-launch sequences (for example, SSH into a server). Each step waits for the console to print something (like `password:`) and then sends the next line, so a whole login flow runs automatically across every console in the workspace.
-- 📁 **Per-workspace directory**: pick any folder, every console opens there.
-- 🔎 **Built for long sessions**: infinite (or capped) scrollback, in-pane find, a command palette (`Ctrl/Cmd+K`) and per-row settings search.
-- 🚦 **Agents first**: `Ctrl+K` opens on the consoles waiting for you, `Ctrl+Shift+J` jumps to the next one, sessions resume after a restart, an agents board (`Ctrl+Shift+A`) with idle hibernation, agent races across worktrees, `claude` or `codex` typed in a PowerShell console get their own status row, `/rename` renames the console, and the PC stays awake while agents work.
-- 🏢 **Teams (Labs, off by default)**: agents with roles (Lead, Dev, QA, Research) that work on one repo without a terminal, from a task board, with your approval for plans, the final OK and new roles, QA rounds, tasks in their own git worktrees, **Integrate** as a merge commit you start on the PC, routines with a daily summary, **Take control** of any agent in a real console, and the board, approvals and the Lead chat on the phone.
-- 🌿 **Git built in**: a branch and changes chip in the header and sidebar, a Changes panel (`Ctrl+Shift+D`) with diffs and review notes sent to a console in one paste, and consoles in isolated git worktrees.
-- 📝 **Workspace notes**: Markdown notes per workspace in a side drawer (`Ctrl+Shift+M`) with Edit, Split and Preview, kept as real `.md` files an agent can read by path, and **task tables** like a Notion table: one row per task with a status you pick, your own columns and statuses, filters by status, also editable from a Share.
-- ⚡ **Quick Commands**: saved prompts and actions, global or per workspace, from a `Ctrl+Shift+Q` popover, the palette or the phone.
-- 🛠️ **Automation**: the `snaos` CLI inside every console (`ls`, `spawn`, `send`, `read`, `peek`, `chat`, `wait`, `status`, `notify`, `note`, `notes`, `focus`, `rename`, `restart`, `kill`, `ws`, `usage`, `account`, `needs`) so agents can drive the app, ask you for something without blocking (`snaos needs`), watch what another console is doing, keep the workspace notes, read the usage bars and switch the saved Claude account when you ask, a `.snagentsos.json` per repo (consoles, grid, setup, Quick Commands, trusted by hash), and recurring per-console schedules that wait for the agent to be free.
-- 🤝 **Share between PCs**: share a console or a whole workspace with another SnAgentsOS over Tailscale or your LAN, end-to-end encrypted, as View only, Type only (type without send) or Full control, with a password or an approval prompt for each guest, and per guest switches for consoles, Chat, Changes, editable Notes and read-only Files (secrets and `.git` always hidden).
-- 🎙️ **Dictation (Windows)**: dictate into any console from a mic button, the console menu or `Ctrl+Shift+H`, typed on one line and never with Enter, using a local Whisper model (large-v3-turbo on an NVIDIA GPU, small on the CPU) downloaded once from Settings. Audio never leaves the PC.
-- 👥 **Claude accounts**: save up to 8 Claude logins in priority order and switch between them by hand, from the phone, with `snaos account use` or automatically when one runs out.
-- 📱 **Phone control**: pair a phone over LAN or Tailscale and get a Home with every workspace, a docked composer, tap-to-answer permission, question and plan cards (also from the Chat view), a Chat view of agent consoles, phone-fit sizing, a Changes screen, session history with resume, image upload and Web Push to the locked phone (secure mode via `tailscale serve`) or ntfy.
-- ⌨️ **Remappable keyboard shortcuts** and an optional global hotkey to summon the window from anywhere.
-- 🎨 **Themes + i18n**: Midnight, Light, Nord, Dracula, Solarized and a fully custom palette. English and Spanish.
-- 🪟 **Native feel**: frameless custom title bar, tray integration, launch on startup, crash-safe config with automatic backups.
-- 📦 **Portable + installable**: Windows 10+, macOS (Intel + Apple Silicon), Linux.
+### Know which agent needs you
+
+![The command palette opens on the consoles waiting for you](docs/screenshots/waiting-for-you.png)
+
+- Every Claude Code and Codex console shows whether it is **working, done, waiting for you or failed**, in its header, in the sidebar, on the agents board (`Ctrl+Shift+A`) and in the palette.
+- `Ctrl+K` opens on the consoles waiting for you and `Ctrl+Shift+J` jumps to the next one.
+- What the agent is doing right now ("Editing server.ts"), why a turn failed ("Usage limit until 15:30"), how full its context is, and a warning when a working agent gives no sign of life for a while.
+- Agents can ask you for something without blocking (`snaos needs`), like the request above.
+- Sessions resume after a restart, idle agents hibernate, agent races run the same task across worktrees, and the PC stays awake while agents work.
+- Optional auto-yes to Claude Code permission prompts (off by default), and up to 8 saved Claude logins that switch by hand, from the phone or automatically when one runs out.
+- Desktop notifications, Discord, ntfy and Web Push, with an optional delay so the phone stays quiet while you are at the PC.
+
+### Review what the agents changed
+
+![The Changes panel with a diff written by an agent](docs/screenshots/changes.png)
+
+- A branch and changes chip in the header and the sidebar.
+- The **Changes** panel (`Ctrl+Shift+D`): every file with its diff, staged and unstaged, and review notes sent to a console in one paste.
+- Consoles in isolated git worktrees, so two agents can work on the same repo without stepping on each other.
+
+### Notes and task tables
+
+![A workspace note in task mode](docs/screenshots/task-notes.png)
+
+- Markdown notes per workspace (`Ctrl+Shift+M`) with Edit, Split and Preview, kept as real `.md` files an agent can read by path.
+- **Task mode** turns a note into a table like a Notion table: one row per task, a status you pick, your own columns and statuses, and filters. It stays a Markdown table, so an agent marks a task done by writing the status in its row.
+- A **Files** drawer (`Ctrl+Shift+E`) with the workspace tree and a code editor.
+
+### Your agents on your phone
+
+<table>
+<tr>
+<td width="62%" valign="top">
+
+Pair a phone over your LAN or Tailscale with a QR code from **Settings > Remote control**. No app store, no account: the phone opens a web client served by your PC.
+
+- A Home with every workspace and **Waiting for you** on top.
+- Tap-to-answer permission, question and plan cards.
+- A Chat view of agent consoles, the real terminal with a key bar, and a composer with dictation.
+- Changes, notes, Quick Commands, session history with resume and image upload.
+- Web Push to the locked phone (secure mode through `tailscale serve`) or ntfy.
+
+</td>
+<td width="38%" valign="top">
+
+<img src="docs/screenshots/phone.png" alt="The phone client's Home" />
+
+</td>
+</tr>
+</table>
+
+### Terminals that hold up
+
+- **Real terminals**: true PTYs via `node-pty` and `xterm.js` (Canvas renderer, WebGL opt-in), Unicode 11 widths, scrollback that survives a restart, in-pane find, clickable `file:line` links, an exit card with in-place restart and PowerShell shell integration (prompt marks, jumps, per-command exit codes, copy output).
+- **Tiling mosaic**: a drag-to-reorder grid of 1 to 12 panes per workspace. Maximize a pane, middle-click to close, move a console to another workspace.
+- **Models**: Shell, Claude Code and Codex out of the box, plus your own AI CLIs (command, args, env, default directory) in **Settings > Models**.
+- **Connection profiles**: reusable login sequences (an SSH session, a password, a `cd`) that run before the model starts, in every console of the workspace. See [below](#connection-profiles-ssh-and-more).
+- **Global prompt** (`Ctrl+Shift+G`) types one prompt into every console of the workspace, without Enter, so you review it in each one. **Quick Commands** (`Ctrl+Shift+Q`) keep saved prompts and actions, global or per workspace.
+
+### Automation
+
+- The `snaos` CLI is available inside every console, so agents can drive the app: spawn and message other consoles, watch them, keep the workspace notes, read the usage bars and ask you for something. See [Automation with snaos](#automation-with-snaos).
+- A `.snagentsos.json` per repo (consoles, grid, setup, Quick Commands), trusted by hash.
+- Recurring per-console schedules, cron included, that wait for the agent to be free.
+
+### Share between PCs
+
+Share a console or a whole workspace with another SnAgentsOS over Tailscale or your LAN, end-to-end encrypted. Each guest gets View only, Type only (type without sending) or Full control, plus their own switches for Chat, Changes, editable notes and read-only files. Secrets and `.git` always stay hidden, and every guest needs a password or your approval.
+
+### Voice (Windows)
+
+- **Dictation** into any console from a mic button or `Ctrl+Shift+H`, with a local Whisper model (large-v3-turbo on an NVIDIA GPU, small on the CPU) downloaded once from Settings. It types on one line and never presses Enter. Audio never leaves the PC.
+- **Hands-free voice** (Labs, Windows x64): a wake word ("Agent") and voice commands to switch workspace or console, dictate and send. A narrator tells you which console finished and reads its reply, summarized by a quick Haiku run on your own Claude login when it is long. It speaks with a local offline voice or your own ElevenLabs voice.
+
+### Teams (Labs)
+
+Off by default. Agents with roles (Lead, Dev, QA, Research) work on one repo from a task board, without a terminal. Plans, final OKs and new roles wait for your approval, or the **Autopilot** settles what it can. Each task gets QA rounds and its own git worktree, and **Integrate** lands it as a merge commit you start on the PC. Routines bring a daily summary, **Take control** opens any agent in a real console, and the board, the approvals and the Lead chat are on the phone too.
+
+### Make it yours
+
+Themes (Midnight, Light, Nord, Dracula, Solarized and a fully custom palette), English and Spanish, remappable shortcuts, an optional global hotkey to summon the window, a sidebar you can trim, a frameless window with tray integration, launch on startup and a crash-safe config with automatic backups.
+
+## Quick start
+
+1. Install SnAgentsOS from **[Releases](https://github.com/ValentinTarnovsky/SnAgentsOS/releases)** (see [Download](#download)).
+2. For agent consoles, install and log in to [Claude Code](https://github.com/anthropics/claude-code) and/or the [Codex CLI](https://github.com/openai/codex) as you normally would.
+3. Create a workspace (`Ctrl+Shift+N`) and pick a folder.
+4. Open consoles with **New console** (`Ctrl+Shift+T`): Shell, Claude Code, Codex or one of your own models.
+5. Turn on agent status in **Settings > Notifications** (see below), and pair your phone in **Settings > Remote control** if you want it.
 
 ## Agent status and notifications
 
@@ -60,15 +138,20 @@ Use **Test desktop notification** to check the system channel. If Windows blocks
 
 Console headers and both sidebar layouts show violet for working, amber for pending input, green for a completed turn, red for failure, gray for idle, and a hollow dot for lost status. Pending requests remain visible while an agent continues working. Sidebar counters include hidden consoles in the active workspace.
 
-In the phone web client, vertical finger drags also scroll applications that capture the mouse, such as Claude. These gestures become terminal wheel events; regular shell scrollback, horizontal pan and taps to open the keyboard retain their usual behavior.
+<details>
+<summary>Integration limits and privacy</summary>
 
 Integration limits: remote SSH/WSL sessions, explicit executable paths, `--remote`, and `--no-daemon` bypass the local Codex launcher. Initial login/trust dialogs and free-form questions may not emit structured events; completion notifications cover the end of those responses. Claude title fallback is approximate. Codex async message questions are acknowledged when the server accepts the next user input; individually identified RPC requests resolve separately.
 
 Discord sends only provider, workspace/pane names, reason and time. Webhook URLs remain in the local config and its backups, are hidden in the UI, and are removed from config exports. No prompts, command output, or terminal contents are sent. A network timeout can leave delivery unconfirmed; the app reports it without blindly duplicating the message.
 
+In the phone web client, vertical finger drags also scroll applications that capture the mouse, such as Claude. These gestures become terminal wheel events; regular shell scrollback, horizontal pan and taps to open the keyboard retain their usual behavior.
+
+</details>
+
 ## Connection profiles (SSH and more)
 
-Define a profile once in **Settings → Connections**, then pick it when you create a workspace and it applies to every console:
+Define a profile once in **Settings > Connections**, then pick it when you create a workspace and it applies to every console:
 
 1. `send` &nbsp;`ssh root@your-server`
 2. `wait` for `password:` &nbsp;then `send` your password (stored masked)
@@ -76,6 +159,22 @@ Define a profile once in **Settings → Connections**, then pick it when you cre
 4. ... the model command (Claude Code, Codex, ...) runs once the sequence finishes.
 
 Each step supports a fixed delay, a wait timeout (it proceeds anyway if the text never appears), a `secret` flag that masks the value in the UI, and substring or `/regex/` matching. The sequence runs in the main process, so it keeps going even if the UI reloads, and every console runs it independently (so N consoles all connect in parallel).
+
+## Automation with snaos
+
+Every console gets the `snaos` CLI on its PATH, already bound to that console. An agent can hand work to another agent, follow it and report back:
+
+```bash
+snaos spawn claude --title "Rate limiter" --prompt-file task.md   # open a console and send it the task
+snaos ls                                                          # workspaces, consoles and their state
+snaos peek 2                                                      # what console 2 is doing or asking
+snaos wait 2 --idle --timeout 110                                 # block until it is done or needs you
+snaos chat 2 --turns 1                                            # its last answer, from the transcript
+snaos needs "Approve the staging migration"                       # flag yourself for the user, without blocking
+snaos notes append "Sprint 14" "Rate limiter shipped"             # keep the workspace notes
+```
+
+It also covers `send`, `read`, `status`, `notify`, `note`, `focus`, `rename`, `restart`, `kill`, `ws`, `usage` and `account`. `snaos help` lists everything, and **Settings > Automation** installs a skill that teaches it to Claude Code or Codex.
 
 ## Download
 
@@ -99,6 +198,9 @@ Every file has a `.sha256` next to it, and the built-in updater refuses a downlo
 ## Formerly SnMultiCC (upgrading from 1.x)
 
 Up to 1.14.1 this app was called **SnMultiCC**. Version 2.0.0 is the same app under a new name, and the upgrade is automatic: install it over 1.x (or let the 1.x updater do it) and there is nothing else to do.
+
+<details>
+<summary>What happens on the first start, the safety backup and recovery</summary>
 
 **What happens on the first start**
 
@@ -135,6 +237,8 @@ It exists only for a disaster. To recover from it:
 - **Phone:** the web client keeps its pairing. A home-screen app added on iOS keeps the old name until you remove it and add it again; Android picks up the new name.
 - **macOS:** `SnMultiCC.app` is moved to the Trash. If macOS denies it (an app installed by another user), the notice asks you to move it yourself.
 - **Linux:** the old `.deb` needs root, so remove it yourself with `sudo apt remove snmulticc`. An AppImage still named after SnMultiCC is renamed to `SnAgentsOS.AppImage` in place; `.desktop` launchers you created for the old file name are not updated.
+
+</details>
 
 <!-- legacy-end -->
 
