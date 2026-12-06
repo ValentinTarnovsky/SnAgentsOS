@@ -3,6 +3,7 @@ import { useAppStore } from './store'
 import { useGitStore } from './gitStore'
 import { workspaceOfKey } from './changes'
 import { focusPane, getFocusedPane, getLastFocusedPaneForWorkspace } from './focus'
+import { isNotesPopped, popOutNotes } from './notesWindows'
 
 /**
  * The Notes and Files drawers (v2.2, E9): at most one drawer over a
@@ -12,6 +13,10 @@ import { focusPane, getFocusedPane, getLastFocusedPaneForWorkspace } from './foc
  * another, and a drawer shows while its workspace is active. Closing gives
  * the keyboard back to the console the user was in. A click on a console
  * beside an unpinned drawer closes it (v2.3).
+ *
+ * App 2.14.0: a workspace whose Notes are in their own window (notesWindows.ts)
+ * opens no Notes drawer: every way in (button, shortcut, palette, `snaos notes
+ * open`) focuses that window instead, on the note asked for.
  */
 export type SidePanelKind = 'notes' | 'files'
 
@@ -67,6 +72,10 @@ function openOn(workspaceId: string, kind: SidePanelKind): void {
  * caller already activated the workspace; Changes closes like on any drawer.
  */
 export function openNoteInPanel(workspaceId: string, noteId: string): void {
+  if (isNotesPopped(workspaceId)) {
+    popOutNotes(workspaceId, noteId)
+    return
+  }
   openOn(workspaceId, 'notes')
   useSidePanels.setState({ noteRequest: { workspaceId, noteId, seq: ++noteSeq } })
 }
@@ -79,6 +88,10 @@ export function clearNoteRequest(seq: number): void {
 export function openSidePanel(kind: SidePanelKind): void {
   const s = useAppStore.getState()
   if (!s.activeWorkspaceId) return
+  if (kind === 'notes' && isNotesPopped(s.activeWorkspaceId)) {
+    popOutNotes(s.activeWorkspaceId)
+    return
+  }
   openOn(s.activeWorkspaceId, kind)
 }
 
@@ -104,6 +117,12 @@ export function sidePanelOpenHere(kind: SidePanelKind): boolean {
 export function toggleSidePanel(kind: SidePanelKind): void {
   if (sidePanelOpenHere(kind)) closeSidePanel()
   else openSidePanel(kind)
+}
+
+/** A workspace's Notes went to their own window (app 2.14.0): a Notes drawer still open there closes. */
+export function dropNotesPanel(workspaceId: string): void {
+  if (sidePanelOf(workspaceId) !== 'notes') return
+  dropSidePanel(workspaceId)
 }
 
 /** Opening Changes over a workspace closes its Notes or Files. */

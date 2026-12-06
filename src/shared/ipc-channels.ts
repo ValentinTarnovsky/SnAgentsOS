@@ -71,6 +71,20 @@ export const CH = {
   WINDOW_IS_MAXIMIZED: 'window:isMaximized', // invoke -> boolean
   WINDOW_MAXIMIZE_CHANGED: 'window:maximizeChanged', // main -> renderer (boolean)
   WINDOW_REVEAL: 'window:reveal', // send (restore, show and focus; flash when focus is denied; E2-FR-07)
+  // App 2.14.0: these act on the sender's own window (the main one or a Notes window).
+  WINDOW_SET_ON_TOP: 'window:setOnTop', // send (boolean)
+  WINDOW_IS_ON_TOP: 'window:isOnTop', // invoke -> boolean
+  WINDOW_TOGGLE_FULLSCREEN: 'window:toggleFullScreen', // send
+  WINDOW_IS_FULLSCREEN: 'window:isFullScreen', // invoke -> boolean
+  WINDOW_FULLSCREEN_CHANGED: 'window:fullScreenChanged', // main -> renderer (boolean)
+
+  // Notes windows (app 2.14.0): a workspace's Notes in a window of their own, one per workspace.
+  NOTES_WINDOW_OPEN: 'notesWindow:open', // send ({ workspaceId, noteId? }): opens it, or focuses it on that note
+  NOTES_WINDOW_LIST: 'notesWindow:list', // invoke -> string[] (workspaces with a Notes window)
+  NOTES_WINDOW_CHANGED: 'notesWindow:changed', // main -> main renderer (string[])
+  NOTES_WINDOW_CONTEXT: 'notesWindow:context', // invoke (workspaceId) -> NotesWindowContext
+  NOTES_WINDOW_CONTEXT_CHANGED: 'notesWindow:contextChanged', // main -> Notes window (NotesWindowContext)
+  NOTES_WINDOW_SHOW_NOTE: 'notesWindow:showNote', // main -> Notes window (noteId)
 
   // System integration (installed build only)
   SYSTEM_SET_LOGIN_ITEM: 'system:setLoginItem', // invoke (boolean) -> void

@@ -20,6 +20,8 @@ import { parseConfig } from './store/schema'
 import { sanitizeExport } from './store/exportConfig'
 import { registerPtyIpc } from './ipc/registerPtyIpc'
 import { registerWindowIpc, wireWindowMaximizeEvents } from './ipc/registerWindowIpc'
+import { registerNotesWindowIpc } from './ipc/registerNotesWindowIpc'
+import { NotesWindows } from './window/notesWindows'
 import { registerSystemIpc } from './ipc/registerSystemIpc'
 import { registerUpdateIpc } from './ipc/registerUpdateIpc'
 import { registerUsageIpc } from './ipc/registerUsageIpc'
@@ -107,6 +109,14 @@ installLogRing()
 const isDev = Boolean(process.env.ELECTRON_RENDERER_URL)
 
 let mainWindow: BrowserWindow | null = null
+// Notes windows (app 2.14.0): a workspace's Notes in a window of their own.
+// They follow the newest config the renderer saved (look, language, names).
+let lastSavedConfig: ConfigFile | null = null
+const notesWindows = new NotesWindows({
+  file: () => join(dataDir(), 'notes-windows.json'),
+  getMainWindow: () => mainWindow,
+  getConfig: () => lastSavedConfig ?? configStore.load(),
+})
 let isQuitting = false
 // Set while an update is being applied: lets the window close immediately,
 // skipping both the hide-to-tray and the "active consoles" confirmation so the
@@ -437,6 +447,9 @@ function registerConfigIpc(): void {
   ipcMain.handle(CH.CONFIG_LOAD, (): ConfigFile | null => configStore.load({ upgrade: true }))
   ipcMain.on(CH.CONFIG_SAVE, (_e, config: ConfigFile) => {
     configStore.save(config)
+    // App 2.14.0: the Notes windows follow the look, the language and the workspace names.
+    lastSavedConfig = config
+    notesWindows.pushContext(config)
     // v2.4: StatusManager caches the agents settings it reads on the pty data path.
     statusManager.setAgentSettings(config?.settings?.agents)
     // v2.5: dictation reads its settings and the workspaces from this cache, never from disk
@@ -582,6 +595,8 @@ function openMainWindow(): void {
 
   win.on('closed', () => {
     mainWindow = null
+    // App 2.14.0: the Notes windows go with it, so the app still quits on the last window.
+    notesWindows.closeAll()
   })
 }
 
@@ -671,6 +686,7 @@ async function bootstrap(): Promise<void> {
   // macOS/Linux shutdown (Windows uses the window's session-end, E6-FR-36).
   wirePowerShutdown(powerMonitor, persistScrollbackForShutdown)
   registerWindowIpc(() => mainWindow)
+  registerNotesWindowIpc(notesWindows)
   registerSystemIpc(() => mainWindow?.webContents ?? null, openRequests)
   void handleOpenArgv(process.argv, process.cwd(), 'argv')
   registerUpdateIpc({
@@ -773,11 +789,14 @@ async function bootstrap(): Promise<void> {
   reviewNotes = registerReviewNotesIpc({ getSender: () => mainWindow?.webContents ?? null })
   // Workspace notes (v2.2, E9): dataDir()/notes/<workspace>/<note>.md, also read and written by the phones.
   const wsNotes = registerWsNotesIpc({
-    getSender: () => mainWindow?.webContents ?? null,
+    // App 2.14.0: the Notes windows hear every change too.
+    getSenders: () => [mainWindow?.webContents, ...notesWindows.webContents()],
     onChanged: (evt) => {
       remoteManager.notesChanged(evt)
       shareHost?.notesChanged(evt)
     },
+    // A deleted workspace's Notes window closes and its saved place goes.
+    onPrune: (keep) => notesWindows.prune(keep),
   })
   remoteManager.setNotes(wsNotes)
   // Files drawer (v2.2, E9): the workspace folder from the config, every target contained.

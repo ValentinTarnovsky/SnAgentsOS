@@ -32,6 +32,7 @@ import type {
   UsageActiveAccount,
 } from './claude-accounts'
 import type { AgentsHibernateEvt, HibernationConfig } from './hibernation'
+import type { NotesWindowContext } from './notesWindow'
 import type { SessionSummary, SessionsListReq } from './session-history'
 import type {
   RemoteCtlAction,
@@ -1111,6 +1112,13 @@ export interface SnApi {
      * flashes the taskbar button when Windows denies the focus (E2-FR-07).
      */
     reveal(): void
+    /** App 2.14.0: keep the window above the others (a Notes window's pin). */
+    setAlwaysOnTop(on: boolean): void
+    isAlwaysOnTop(): Promise<boolean>
+    /** App 2.14.0: full screen on or off (a Notes window's F11). */
+    toggleFullScreen(): void
+    isFullScreen(): Promise<boolean>
+    onFullScreenChange(cb: (fullScreen: boolean) => void): () => void
   }
   /** OS integration. */
   system: {
@@ -1389,6 +1397,20 @@ export interface SnApi {
     /** Moves the notes of workspaces that no longer exist to the trash. */
     prune(workspaceIds: string[]): void
     onChanged(cb: (e: WsNotesChangedEvt) => void): () => void
+  }
+  /** Notes windows (app 2.14.0): a workspace's Notes in a window of their own, one per workspace. */
+  notesWindow: {
+    /** Opens the workspace's Notes window, or focuses it (on that note when given). */
+    open(workspaceId: string, noteId?: string): void
+    /** Workspaces with a Notes window (the main window sends their Notes button there). */
+    list(): Promise<string[]>
+    onChanged(cb: (workspaceIds: string[]) => void): () => void
+    /** A Notes window's look, language and workspace name. */
+    context(workspaceId: string): Promise<NotesWindowContext>
+    /** Every config save sends it again. */
+    onContextChanged(cb: (ctx: NotesWindowContext) => void): () => void
+    /** A Notes window is asked to show a note (its Notes button, `snaos notes open`). */
+    onShowNote(cb: (noteId: string) => void): () => void
   }
   /**
    * Teams (app 2.7.0, E10 B, labs.teams): one request union validated in main,
