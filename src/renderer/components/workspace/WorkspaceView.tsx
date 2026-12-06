@@ -1,5 +1,5 @@
 import { Suspense, lazy, useState } from 'react'
-import { ChevronDown, FolderTree, GitBranch, Megaphone, NotebookPen, Plus, Share2 } from 'lucide-react'
+import { AppWindow, ChevronDown, FolderTree, GitBranch, Megaphone, NotebookPen, Plus, Share2 } from 'lucide-react'
 import type { AgentPreset, Workspace } from '@shared/types'
 import { useAppStore } from '@/lib/store'
 import { iconFor } from '@/lib/icons'
@@ -19,6 +19,7 @@ import { useWorktreeStore } from '@/lib/worktreeStore'
 import { templateFromPreset, worktreeOffer } from '@/lib/worktrees'
 import { cn } from '@/lib/cn'
 import { toggleSidePanel, useSidePanels } from '@/lib/sidePanels'
+import { useNotesWindows } from '@/lib/notesWindows'
 import { openShareDialog, useShareHostStore, workspaceShared } from '@/lib/shareHostStore'
 
 // The Notes and Files drawers (v2.2, E9) carry the code editor: loaded on first open.
@@ -50,6 +51,9 @@ export function WorkspaceView({
   const sideKind = isActive ? side : null
   const filesKeys = useActionKeys('toggleFiles')
   const notesKeys = useActionKeys('toggleNotes')
+  // App 2.14.0: Notes in their own window; the button focuses it.
+  const notesPopped = useNotesWindows((s) => !!s.popped[workspace.id])
+  const notesOn = sideKind === 'notes' || notesPopped
   // E7-FR-27a: each preset can also start in an isolated worktree of workspace.cwd.
   const connections = useAppStore((s) => s.connections)
   const wsGitSummary = useGitStore((s) => s.summaries[workspaceGitKey(workspace.id)])
@@ -109,19 +113,21 @@ export function WorkspaceView({
               <FolderTree size={15} />
             </button>
           </Tooltip>
-          <Tooltip label={<ActionTooltipLabel label={t('wsnotes.title')} action="toggleNotes" />} side="bottom">
+          <Tooltip label={<ActionTooltipLabel label={notesPopped ? t('wsnotes.window.focus') : t('wsnotes.title')} action="toggleNotes" />} side="bottom">
             <button
               onClick={() => toggleSidePanel('notes')}
-              aria-label={t('wsnotes.title')}
-              aria-pressed={sideKind === 'notes'}
+              aria-label={notesPopped ? t('wsnotes.window.focus') : t('wsnotes.title')}
+              aria-pressed={notesOn}
               aria-keyshortcuts={notesKeys.length > 0 ? ariaKeyshortcuts(notesKeys) : undefined}
               data-notes-button
+              data-notes-popped={notesPopped ? 'true' : undefined}
               className={cn(
-                'flex h-[30px] w-[30px] items-center justify-center rounded-btn border transition-colors',
-                sideKind === 'notes' ? 'border-accent-violet/60 bg-accent-violet/15 text-text-primary' : 'border-border bg-card text-text-secondary hover:border-accent-violet/40 hover:text-text-primary',
+                'relative flex h-[30px] w-[30px] items-center justify-center rounded-btn border transition-colors',
+                notesOn ? 'border-accent-violet/60 bg-accent-violet/15 text-text-primary' : 'border-border bg-card text-text-secondary hover:border-accent-violet/40 hover:text-text-primary',
               )}
             >
               <NotebookPen size={15} />
+              {notesPopped && <AppWindow size={9} className="absolute bottom-0.5 right-0.5 text-accent-violet" aria-hidden />}
             </button>
           </Tooltip>
           <Tooltip label={<ActionTooltipLabel label={t('globalPrompt.button')} action="globalPrompt" />} side="bottom">

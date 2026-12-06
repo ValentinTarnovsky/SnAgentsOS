@@ -24,7 +24,7 @@ Run Claude Code, Codex and plain shells side by side in a tiling mosaic, see at 
 
 <p align="center"><sub>One workspace, four consoles: a Claude Code agent writing a rate limiter, another one that finished the tests, Codex reviewing the billing code and a PowerShell running the suite.</sub></p>
 
-> **Status:** `v2.13.0`, stable. Upgrading from a 1.x version? Your data moves over by itself, see [Upgrading from 1.x](#upgrading-from-1x). Built in public as a VibeCoding showcase, open source under MIT.
+> **Status:** `v2.14.0`, stable. Upgrading from a 1.x version? Your data moves over by itself, see [Upgrading from 1.x](#upgrading-from-1x). Built in public as a VibeCoding showcase, open source under MIT.
 
 ## Why SnAgentsOS
 
@@ -62,6 +62,7 @@ Running several coding agents at once gets messy fast: one terminal per agent, n
 
 - Markdown notes per workspace (`Ctrl+Shift+M`) with Edit, Split and Preview, kept as real `.md` files an agent can read by path.
 - **Task mode** turns a note into a table like a Notion table: one row per task, a status you pick, your own columns and statuses, and filters. It stays a Markdown table, so an agent marks a task done by writing the status in its row.
+- **Open in a window** moves a workspace's notes to a window of their own: full screen (F11), always on top, on another monitor, and it opens again where you left it.
 - A **Files** drawer (`Ctrl+Shift+E`) with the workspace tree and a code editor.
 
 ### Your agents on your phone

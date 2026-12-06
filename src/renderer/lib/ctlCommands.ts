@@ -25,6 +25,7 @@ import { killPanePtys } from './ptyRegistry'
 import { restartPaneWith } from './paneRestart'
 import { markStopped } from './stoppedPanes'
 import { openNoteInPanel } from './sidePanels'
+import { isNotesPopped } from './notesWindows'
 import { toast } from './toast'
 import { isNoteId } from '@shared/ws-notes'
 import { translate } from '@/i18n'
@@ -241,6 +242,11 @@ export function runCtlOp(op: CtlRendererOp): CtlOpResult {
     case 'openNote': {
       if (!isNoteId(op.noteId)) return { ok: false, error: 'bad_request' }
       if (!s.workspaces.some((w) => w.id === op.workspaceId)) return { ok: false, error: 'not_found' }
+      // App 2.14.0: Notes in their own window take it there, the main window stays as it is.
+      if (isNotesPopped(op.workspaceId)) {
+        openNoteInPanel(op.workspaceId, op.noteId)
+        return { ok: true }
+      }
       window.snApi.window.reveal()
       // The board would cover the drawer.
       useAgentStore.getState().setView('grid')

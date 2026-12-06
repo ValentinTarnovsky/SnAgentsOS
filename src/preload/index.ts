@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import { CH } from '@shared/ipc-channels'
+import type { NotesWindowContext } from '@shared/notesWindow'
 import type { VoiceCmd, VoiceCmdRes, VoiceEvent, VoiceInstallProgress, VoiceMode, VoicePlay, VoicePlayOutcome, VoiceRoster, VoiceStatus } from '@shared/voice'
 import type {
   AppInfo,
@@ -236,6 +237,11 @@ const api: SnApi = {
     onMaximizeChange: (cb: (maximized: boolean) => void) =>
       sub<boolean>(CH.WINDOW_MAXIMIZE_CHANGED, cb),
     reveal: () => ipcRenderer.send(CH.WINDOW_REVEAL),
+    setAlwaysOnTop: (on: boolean) => ipcRenderer.send(CH.WINDOW_SET_ON_TOP, on),
+    isAlwaysOnTop: () => ipcRenderer.invoke(CH.WINDOW_IS_ON_TOP) as Promise<boolean>,
+    toggleFullScreen: () => ipcRenderer.send(CH.WINDOW_TOGGLE_FULLSCREEN),
+    isFullScreen: () => ipcRenderer.invoke(CH.WINDOW_IS_FULLSCREEN) as Promise<boolean>,
+    onFullScreenChange: (cb: (fullScreen: boolean) => void) => sub<boolean>(CH.WINDOW_FULLSCREEN_CHANGED, cb),
   },
   system: {
     setLoginItem: (enabled: boolean) =>
@@ -403,6 +409,14 @@ const api: SnApi = {
     open: (req: WsNoteReadReq) => ipcRenderer.invoke(CH.WS_NOTES_OPEN, req) as Promise<boolean>,
     prune: (workspaceIds: string[]) => ipcRenderer.send(CH.WS_NOTES_PRUNE, workspaceIds),
     onChanged: (cb: (e: WsNotesChangedEvt) => void) => sub<WsNotesChangedEvt>(CH.WS_NOTES_CHANGED, cb),
+  },
+  notesWindow: {
+    open: (workspaceId: string, noteId?: string) => ipcRenderer.send(CH.NOTES_WINDOW_OPEN, { workspaceId, ...(noteId ? { noteId } : {}) }),
+    list: () => ipcRenderer.invoke(CH.NOTES_WINDOW_LIST) as Promise<string[]>,
+    onChanged: (cb: (workspaceIds: string[]) => void) => sub<string[]>(CH.NOTES_WINDOW_CHANGED, cb),
+    context: (workspaceId: string) => ipcRenderer.invoke(CH.NOTES_WINDOW_CONTEXT, workspaceId) as Promise<NotesWindowContext>,
+    onContextChanged: (cb: (ctx: NotesWindowContext) => void) => sub<NotesWindowContext>(CH.NOTES_WINDOW_CONTEXT_CHANGED, cb),
+    onShowNote: (cb: (noteId: string) => void) => sub<string>(CH.NOTES_WINDOW_SHOW_NOTE, cb),
   },
   teams: {
     req: ((r: TeamRequest) => ipcRenderer.invoke(CH.TEAMS_REQ, r)) as SnApi['teams']['req'],

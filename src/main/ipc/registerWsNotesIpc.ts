@@ -6,9 +6,12 @@ import { WsNoteStore } from '../notes/WsNoteStore'
 import { dataDir } from '../paths'
 
 export interface WsNotesIpcDeps {
-  getSender: () => WebContents | null
+  /** The main window and every Notes window (app 2.14.0): each hears every change. */
+  getSenders: () => ReadonlyArray<WebContents | null | undefined>
   /** Every change also goes to the phones (RemoteManager). */
   onChanged?: (evt: WsNotesChangedEvt) => void
+  /** The workspaces still in the store (app 2.14.0: their Notes windows stay, the others close). */
+  onPrune?: (keep: unknown) => void
 }
 
 /**
@@ -20,8 +23,7 @@ export function registerWsNotesIpc(deps: WsNotesIpcDeps): WsNoteStore {
   const store = new WsNoteStore({
     root: () => join(dataDir(), 'notes'),
     emit: (evt) => {
-      const wc = deps.getSender()
-      if (wc && !wc.isDestroyed()) wc.send(CH.WS_NOTES_CHANGED, evt)
+      for (const wc of deps.getSenders()) if (wc && !wc.isDestroyed()) wc.send(CH.WS_NOTES_CHANGED, evt)
       deps.onChanged?.(evt)
     },
   })
@@ -35,6 +37,9 @@ export function registerWsNotesIpc(deps: WsNotesIpcDeps): WsNoteStore {
     // A .md of our own folder: an inert format, it opens in the user's editor.
     return path ? (await shell.openPath(path)) === '' : false
   })
-  ipcMain.on(CH.WS_NOTES_PRUNE, (_e, keep: unknown) => void store.prune(keep))
+  ipcMain.on(CH.WS_NOTES_PRUNE, (_e, keep: unknown) => {
+    void store.prune(keep)
+    deps.onPrune?.(keep)
+  })
   return store
 }

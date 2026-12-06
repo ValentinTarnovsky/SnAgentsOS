@@ -15,6 +15,8 @@ import { startRemoteSnapshotSync } from '@/lib/remoteSnapshot'
 import { startGitSync } from '@/lib/gitSync'
 import { startReviewNotesSync } from '@/lib/reviewNotesStore'
 import { startWsNotesSync } from '@/lib/wsNotesSync'
+import { initNotesWindows } from '@/lib/notesWindows'
+import { dropNotesPanel } from '@/lib/sidePanels'
 import { initShareGuest } from '@/lib/shareGuestStore'
 import { startTeams } from '@/lib/teams/start'
 import { labOn } from '@shared/labs'
@@ -132,6 +134,9 @@ export function App() {
 
   // Keep the download-progress stream wired for the whole app lifetime.
   useEffect(() => initUpdaterEvents(), [])
+
+  // Notes windows (app 2.14.0): which workspaces have their Notes in a window of their own.
+  useEffect(() => initNotesWindows((ids) => ids.forEach(dropNotesPanel)), [])
 
   // Keep the usage-snapshot stream wired for the whole app lifetime.
   useEffect(() => initUsageEvents(), [])
