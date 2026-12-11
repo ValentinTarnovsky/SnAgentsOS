@@ -12,7 +12,8 @@
  *   | Write the docs | To do |
  *
  * The marker is the first non-blank line; it holds the state list (name and
- * color token). The task table is the first GFM table after it, outside code
+ * color token) and, since app 2.15.0, an optional view sort
+ * (`"sort":[col,"asc"|"desc"]`, TaskSort). The task table is the first GFM table after it, outside code
  * fences: column 0 is the task, column 1 its state, the rest are free text
  * columns. Edits rewrite only the marker line and the table's lines; the
  * rest of the note keeps its bytes and its line endings. Task mode off keeps
@@ -45,11 +46,23 @@ export interface TextRange {
   to: number
 }
 
+/**
+ * How the table view sorts its rows (app 2.15.0), like a Notion view sort: a
+ * view rule kept in the marker (`"sort":[col,"asc"|"desc"]`). The file keeps
+ * the manual order; an older app ignores the field.
+ */
+export interface TaskSort {
+  col: number
+  dir: 'asc' | 'desc'
+}
+
 export interface ParsedTaskNote {
   /** The marker is there: the note shows as a task table. */
   tasks: boolean
   /** The marker's states (active or dormant), else the fallback. */
   states: TaskState[]
+  /** The marker's sort (active or dormant), or null: the manual order. */
+  sort: TaskSort | null
   /** The marker line, its line break included. */
   marker: TextRange | null
   /** The dormant marker line (task mode off), its line break included. */
@@ -259,9 +272,31 @@ function markerStates(payload: string | undefined): TaskState[] | null {
   }
 }
 
-/** The marker line for a state list (`off`: the dormant one). `<` and `>` are written as \u escapes, so no name ends the comment. */
-export function taskMarker(states: readonly TaskState[], off = false): string {
-  const json = JSON.stringify({ states: cleanStates(states).map((s) => [s.name, s.color]) })
+/** A valid sort, or null. */
+export function cleanSort(v: unknown): TaskSort | null {
+  if (!v || typeof v !== 'object') return null
+  const s = v as { col?: unknown; dir?: unknown }
+  if (typeof s.col !== 'number' || !Number.isInteger(s.col) || s.col < 0 || (s.dir !== 'asc' && s.dir !== 'desc')) return null
+  return { col: s.col, dir: s.dir }
+}
+
+function markerSort(payload: string | undefined): TaskSort | null {
+  if (!payload) return null
+  try {
+    const data = JSON.parse(payload) as { sort?: unknown }
+    return data && Array.isArray(data.sort) ? cleanSort({ col: data.sort[0], dir: data.sort[1] }) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The marker line for a state list (`off`: the dormant one) and its sort.
+ * `<` and `>` are written as \u escapes, so no name ends the comment.
+ */
+export function taskMarker(states: readonly TaskState[], off = false, sort: TaskSort | null = null): string {
+  const s = cleanSort(sort)
+  const json = JSON.stringify({ states: cleanStates(states).map((x) => [x.name, x.color]), ...(s ? { sort: [s.col, s.dir] } : {}) })
   return `<!-- snagentsos:tasks${off ? '-off' : ''} ${json.replace(/</g, '\\u003c').replace(/>/g, '\\u003e')} -->`
 }
 
@@ -292,6 +327,7 @@ export function parseTaskNote(text: string, fallback: readonly TaskState[] = [])
   return {
     tasks: !!m && !m[1],
     states,
+    sort: m ? markerSort(m[2]) : null,
     marker: m && !m[1] ? range : null,
     dormant: m && m[1] ? range : null,
     table: found ? found.table : null,
@@ -343,7 +379,7 @@ export function withTable(text: string, table: TaskTable): string {
 export function withStates(text: string, states: readonly TaskState[], renames: ReadonlyArray<readonly [string, string]> = []): string {
   const p = parseTaskNote(text)
   if (!p.marker) return text
-  let out = replaceLine(text, p.marker, taskMarker(states))
+  let out = replaceLine(text, p.marker, taskMarker(states, false, p.sort))
   const map = new Map(renames.filter(([a, b]) => a.trim() && b.trim() && a !== b).map(([a, b]) => [a.trim().toLowerCase(), cleanCell(b, TASK_NAME_MAX)]))
   if (map.size && p.table && p.table.headers.length >= 2) {
     let changed = false
@@ -358,6 +394,13 @@ export function withStates(text: string, states: readonly TaskState[], renames: 
     if (changed) out = withTable(out, { ...p.table, rows })
   }
   return out
+}
+
+/** The note with a new sort in its marker (null: the manual order). Only the marker line changes. */
+export function withSort(text: string, sort: TaskSort | null): string {
+  const p = parseTaskNote(text)
+  if (!p.marker) return text
+  return replaceLine(text, p.marker, taskMarker(p.states, false, sort))
 }
 
 export interface TaskLabels {
@@ -390,7 +433,7 @@ export function enableTasks(text: string, labels: TaskLabels): string {
   const p0 = parseTaskNote(text, labels.states)
   if (!text.trim() || (p0.dormant && !text.slice(p0.dormant.to).trim())) return starterTaskNote({ ...labels, states: p0.states })
   const eol = eolOf(text)
-  const marked = p0.dormant ? replaceLine(text, p0.dormant, taskMarker(p0.states)) : `${taskMarker(labels.states)}${eol}${text}`
+  const marked = p0.dormant ? replaceLine(text, p0.dormant, taskMarker(p0.states, false, p0.sort)) : `${taskMarker(labels.states)}${eol}${text}`
   const p = parseTaskNote(marked)
   if (!p.table) return withTable(marked, { headers: [labels.task, labels.status], align: [null, null], rows: [] })
   if (p.table.headers.length < 2) return withTable(marked, withStatusColumn(p.table, labels.status))
@@ -405,7 +448,7 @@ export function enableTasks(text: string, labels: TaskLabels): string {
 export function disableTasks(text: string): string {
   const p = parseTaskNote(text)
   if (!p.marker) return text
-  return replaceLine(text, p.marker, taskMarker(p.states, true))
+  return replaceLine(text, p.marker, taskMarker(p.states, true, p.sort))
 }
 
 /** The Markdown before the table (without the marker) and after it, for the table view. */
@@ -483,6 +526,72 @@ export function renameColumn(table: TaskTable, col: number, name: string): TaskT
   const h = cleanCell(name, TASK_HEADER_MAX)
   if (col < 0 || col >= table.headers.length || !h || table.headers[col] === h) return table
   return { ...table, headers: table.headers.map((x, i) => (i === col ? h : x)) }
+}
+
+/** The rows in a new order (`order`: row indexes; a row it misses keeps its place after the others). */
+export function reorderRows(table: TaskTable, order: readonly number[]): TaskTable {
+  const seen = new Set<number>()
+  const rows: string[][] = []
+  for (const i of order) {
+    if (i < 0 || i >= table.rows.length || seen.has(i)) continue
+    seen.add(i)
+    rows.push(table.rows[i])
+  }
+  table.rows.forEach((r, i) => {
+    if (!seen.has(i)) rows.push(r)
+  })
+  return rows.every((r, i) => r === table.rows[i]) ? table : { ...table, rows }
+}
+
+// --- The view sort (app 2.15.0) ---------------------------------------------
+
+/**
+ * The row indexes in the order the table shows them under `sort`: the state
+ * column by the order of the states (the one the states dialog edits), any
+ * other column as text (numbers in it compare as numbers). An empty cell or
+ * an unknown state always goes last; ties keep the manual order (the file's).
+ * No sort, or a column the table no longer has: the file's order.
+ */
+export function sortedRowOrder(table: TaskTable, states: readonly TaskState[], sort: TaskSort | null, lang?: string): number[] {
+  const order = table.rows.map((_, i) => i)
+  const s = cleanSort(sort)
+  if (!s || s.col >= table.headers.length) return order
+  const sign = s.dir === 'desc' ? -1 : 1
+  if (s.col === 1) {
+    const rank = new Map(states.map((st, i) => [st.name.toLowerCase(), i]))
+    const key = table.rows.map((r) => rank.get((r[1] ?? '').trim().toLowerCase()) ?? -1)
+    return order.sort((a, b) => {
+      const ka = key[a]
+      const kb = key[b]
+      if (ka < 0 || kb < 0) return ka < 0 && kb < 0 ? a - b : ka < 0 ? 1 : -1
+      return (ka - kb) * sign || a - b
+    })
+  }
+  let cmp: (x: string, y: string) => number
+  try {
+    cmp = new Intl.Collator(lang, { numeric: true, sensitivity: 'base' }).compare
+  } catch {
+    cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0)
+  }
+  const val = table.rows.map((r) => (r[s.col] ?? '').trim())
+  return order.sort((a, b) => {
+    const va = val[a]
+    const vb = val[b]
+    if (!va || !vb) return !va && !vb ? a - b : !va ? 1 : -1
+    return cmp(va, vb) * sign || a - b
+  })
+}
+
+/** The sort after a column was inserted at `at` (insertColumn's clamped index). */
+export function sortAfterInsert(sort: TaskSort | null, at: number): TaskSort | null {
+  if (!sort) return null
+  return sort.col >= at ? { ...sort, col: sort.col + 1 } : sort
+}
+
+/** The sort after column `col` was deleted: gone with its column. */
+export function sortAfterDelete(sort: TaskSort | null, col: number): TaskSort | null {
+  if (!sort || sort.col === col) return null
+  return sort.col > col ? { ...sort, col: sort.col - 1 } : sort
 }
 
 /** A column name not used yet: "Column 3", "Column 4"... from a template with {n}. */

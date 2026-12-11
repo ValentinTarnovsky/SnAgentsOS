@@ -8,18 +8,23 @@
  * - The state cell opens TaskStatePicker.
  * - A row's grip drags it (the line shows the gap, the order changes on
  *   drop) and opens its menu (also on right click): insert above or below,
- *   duplicate, delete.
+ *   move up or down, duplicate, delete. Alt+Up / Alt+Down move the row of the
+ *   focused cell (app 2.15.0).
+ * - Sort (app 2.15.0, like a Notion view sort): the Sort button or a
+ *   column's menu sorts the view by a column; the rule is kept in the note's
+ *   marker and the file keeps the manual order. Moving a row while sorted asks
+ *   to remove the sort and keep the order on screen as the manual one.
  * - A header opens the column menu: rename, insert left or right, delete.
  *   The task and state columns stay first and are never deleted; deleting a
  *   column with text asks first.
- * - The chips filter by state (dragging is off while filtered, a new task
+ * - The chips filter by state (moving rows is off while filtered, a new task
  *   takes the filtered state).
  *
  * Every change goes up as a whole new table (taskNote.ts edits); the caller
  * writes it into the note. `readOnly` shows the table without any control.
  */
 import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react'
-import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, Copy, GripVertical, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUp, ArrowUpDown, ArrowUpToLine, Copy, GripVertical, Pencil, Plus, Trash2, X } from 'lucide-react'
 import {
   TASK_HEADER_MAX,
   TASK_STATES_MAX,
@@ -30,15 +35,19 @@ import {
   freshColumnName,
   insertColumn,
   insertRow,
-  moveRow,
   renameColumn,
+  reorderRows,
   setCell,
+  sortAfterDelete,
+  sortAfterInsert,
+  sortedRowOrder,
   stateOf,
   type TaskColor,
+  type TaskSort,
   type TaskState,
   type TaskTable,
 } from '@shared/taskNote'
-import { useT } from '@/i18n'
+import { useLang, useT } from '@/i18n'
 import { cn } from '@/lib/cn'
 import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -57,24 +66,39 @@ const ADD_W = 30
 export interface TaskGridChange {
   table?: TaskTable
   states?: TaskState[]
+  /** A new view sort (null: the manual order); undefined leaves it. */
+  sort?: TaskSort | null
 }
 
 interface Props {
   /** At least the task and the state columns. */
   table: TaskTable
   states: TaskState[]
+  /** The note's view sort, or null (the manual order). */
+  sort?: TaskSort | null
   readOnly?: boolean
   onChange: (change: TaskGridChange) => void
   onEditStates: () => void
 }
 
 type Edit = { kind: 'cell'; row: number; col: number } | { kind: 'header'; col: number } | { kind: 'new' }
-type Menu = { kind: 'row'; row: number; x: number; y: number } | { kind: 'col'; col: number; x: number; y: number }
+type Menu = { kind: 'row'; row: number; x: number; y: number } | { kind: 'col'; col: number; x: number; y: number } | { kind: 'sort'; x: number; y: number }
 
 const NEW_STATE_COLORS: TaskColor[] = ['action', 'error', 'blue', 'working', 'done', 'idle']
 
-export function TaskGrid({ table, states, readOnly = false, onChange, onEditStates }: Props) {
+/** `order` with the item at `from` moved to the gap before position `gap` (0..order.length). */
+function placeAt(order: readonly number[], from: number, gap: number): number[] {
+  const g = Math.max(0, Math.min(order.length, gap))
+  const to = g > from ? g - 1 : g
+  const next = [...order]
+  const [x] = next.splice(from, 1)
+  next.splice(to, 0, x)
+  return next
+}
+
+export function TaskGrid({ table, states, sort = null, readOnly = false, onChange, onEditStates }: Props) {
   const t = useT()
+  const lang = useLang()
   const root = useRef<HTMLDivElement>(null)
   const [edit, setEdit] = useState<Edit | null>(null)
   const [draft, setDraft] = useState('')
@@ -89,8 +113,11 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
   const [filter, setFilter] = useState<string | null>(null)
   const [confirmCol, setConfirmCol] = useState<number | null>(null)
   const dragFrom = useRef<number | null>(null)
+  /** The drop line: a gap between the rows on screen (0..visible.length). */
   const [dropGap, setDropGap] = useState<number | null>(null)
   const [focusKey, setFocusKey] = useState<string | null>(null)
+  /** A move made while sorted: the order on screen, waiting for "remove the sort". */
+  const [pending, setPending] = useState<{ table: TaskTable; order: number[]; focus: string | null } | null>(null)
 
   const cols = table.headers.length
   const extras = Math.max(0, cols - 2)
@@ -104,15 +131,16 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
   }, [table.rows, states])
   // A filter on a state that is gone (renamed, deleted) shows all again.
   const activeFilter = filter && states.some((s) => s.name.toLowerCase() === filter) ? filter : null
-  const visible = useMemo(() => {
-    const out: number[] = []
-    table.rows.forEach((r, i) => {
-      if (!activeFilter || stateOf(r[1], states)?.name.toLowerCase() === activeFilter) out.push(i)
-    })
-    return out
-  }, [table.rows, states, activeFilter])
+  // A sort on a column the table no longer has (a raw edit) shows the manual order.
+  const activeSort = sort && sort.col < cols ? sort : null
+  /** The rows on screen, as row indexes of the table: sorted, then filtered. */
+  const visible = useMemo(
+    () => sortedRowOrder(table, states, activeSort, lang).filter((i) => !activeFilter || stateOf(table.rows[i][1], states)?.name.toLowerCase() === activeFilter),
+    [table, states, activeSort, lang, activeFilter],
+  )
   const newState = activeFilter ? (states.find((s) => s.name.toLowerCase() === activeFilter)?.name ?? '') : (states[0]?.name ?? '')
-  const canDrag = !readOnly && !activeFilter
+  /** Rows move (drag, menu, Alt+arrows) unless filtered: a sorted table asks to remove the sort first. */
+  const canMove = !readOnly && !activeFilter
 
   useEffect(() => {
     if (!focusKey) return
@@ -140,6 +168,38 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
 
   const emit = (next: TaskTable): void => {
     if (next !== table) onChange({ table: next })
+  }
+
+  /** A table change that may also move the sort's column (a column inserted or deleted). */
+  const emitWithSort = (next: TaskTable, nextSort: TaskSort | null): void => {
+    if (nextSort === sort || (nextSort && sort && nextSort.col === sort.col && nextSort.dir === sort.dir)) emit(next)
+    else onChange({ table: next, sort: nextSort })
+  }
+
+  const setSort = (next: TaskSort | null): void => {
+    if (next === activeSort || (next && activeSort && next.col === activeSort.col && next.dir === activeSort.dir)) return
+    onChange({ sort: next })
+  }
+
+  /** The rows in the order on screen with one moved: saved now, or after "remove the sort" when sorted. */
+  const applyOrder = (order: number[], focus: string | null): void => {
+    if (order.every((r, i) => r === visible[i])) return
+    if (activeSort) {
+      setPending({ table, order, focus })
+      return
+    }
+    emit(reorderRows(table, order))
+    if (focus) setFocusKey(focus)
+  }
+
+  /** Alt+Up / Alt+Down and the row menu: one place up or down on screen. */
+  const moveBy = (row: number, delta: -1 | 1, col: number | null): void => {
+    if (!canMove) return
+    const pos = visible.indexOf(row)
+    const to = pos + delta
+    if (pos < 0 || to < 0 || to >= visible.length) return
+    // The moved row's index once the order is saved: its place on screen (nothing is filtered).
+    applyOrder(placeAt(visible, pos, delta > 0 ? pos + 2 : pos - 1), col === null ? null : `${to}:${col}`)
   }
 
   /** `fresh`: the value of a row or column inserted in this same event (the table here is still the one before it). */
@@ -228,6 +288,11 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
 
   /** Arrow keys, Enter, F2 and typing on a focused cell. */
   const onCellKey = (e: KeyboardEvent<HTMLElement>, row: number, col: number): void => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault()
+      moveBy(row, e.key === 'ArrowUp' ? -1 : 1, col)
+      return
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return
     const vi = visible.indexOf(row)
     const go = (r: number | undefined, c: number): void => {
@@ -262,7 +327,15 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
     onChange({ states: [...states, { name, color }], table: setCell(table, row, 1, name) })
   }
 
-  const rowMenu = (row: number): ContextMenuItem[] => [
+  const rowMenu = (row: number): ContextMenuItem[] => {
+    const pos = visible.indexOf(row)
+    const moves: ContextMenuItem[] = canMove
+      ? [
+          { label: t('wsnotes.tasks.moveUp'), icon: ArrowUp, disabled: pos <= 0, separated: true, onClick: () => moveBy(row, -1, null) },
+          { label: t('wsnotes.tasks.moveDown'), icon: ArrowDown, disabled: pos < 0 || pos >= visible.length - 1, onClick: () => moveBy(row, 1, null) },
+        ]
+      : []
+    return [
     {
       label: t('wsnotes.tasks.insertAbove'),
       icon: ArrowUpToLine,
@@ -279,44 +352,54 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
         begin({ kind: 'cell', row: row + 1, col: 0 }, '', '')
       },
     },
-    { label: t('wsnotes.tasks.duplicate'), icon: Copy, onClick: () => emit(duplicateRow(table, row)) },
+    ...moves,
+    { label: t('wsnotes.tasks.duplicate'), icon: Copy, separated: moves.length > 0, onClick: () => emit(duplicateRow(table, row)) },
     { label: t('wsnotes.tasks.deleteTask'), icon: Trash2, danger: true, separated: true, onClick: () => emit(deleteRow(table, row)) },
-  ]
+    ]
+  }
 
   const addColumn = (at: number): void => {
     const name = freshColumnName(table, t('wsnotes.tasks.newColumn'))
-    emit(insertColumn(table, at, name))
-    begin({ kind: 'header', col: Math.max(2, Math.min(cols, at)) }, name, name)
+    const col = Math.max(2, Math.min(cols, at))
+    emitWithSort(insertColumn(table, at, name), sortAfterInsert(sort, col))
+    begin({ kind: 'header', col }, name, name)
   }
 
   const removeColumn = (col: number): void => {
     if (table.rows.some((r) => r[col]?.trim())) setConfirmCol(col)
-    else emit(deleteColumn(table, col))
+    else emitWithSort(deleteColumn(table, col), sortAfterDelete(sort, col))
   }
 
   const colMenu = (col: number): ContextMenuItem[] => {
-    const items: ContextMenuItem[] = [{ label: t('wsnotes.tasks.renameColumn'), icon: Pencil, onClick: () => begin({ kind: 'header', col }) }]
-    if (col >= 2) items.push({ label: t('wsnotes.tasks.insertLeft'), icon: ArrowLeftToLine, onClick: () => addColumn(col) })
-    if (col >= 1) items.push({ label: t('wsnotes.tasks.insertRight'), icon: ArrowRightToLine, onClick: () => addColumn(col + 1) })
+    const items: ContextMenuItem[] = [
+      { label: t('wsnotes.tasks.renameColumn'), icon: Pencil, onClick: () => begin({ kind: 'header', col }) },
+      { label: t('wsnotes.tasks.sortColAsc'), icon: ArrowUp, separated: true, onClick: () => setSort({ col, dir: 'asc' }) },
+      { label: t('wsnotes.tasks.sortColDesc'), icon: ArrowDown, onClick: () => setSort({ col, dir: 'desc' }) },
+    ]
+    if (activeSort?.col === col) items.push({ label: t('wsnotes.tasks.sortClear'), icon: X, onClick: () => setSort(null) })
+    // The insert items start a group: "Insert left" when there is one (text columns), else "Insert right".
+    if (col >= 2) items.push({ label: t('wsnotes.tasks.insertLeft'), icon: ArrowLeftToLine, separated: true, onClick: () => addColumn(col) })
+    if (col >= 1) items.push({ label: t('wsnotes.tasks.insertRight'), icon: ArrowRightToLine, separated: col < 2, onClick: () => addColumn(col + 1) })
     if (col >= 2) items.push({ label: t('wsnotes.tasks.deleteColumn'), icon: Trash2, danger: true, separated: true, onClick: () => removeColumn(col) })
     return items
   }
 
   // --- drag a row -----------------------------------------------------------
   const onDragStart = (e: DragEvent<HTMLElement>, row: number): void => {
-    if (!canDrag) return
+    if (!canMove) return
     dragFrom.current = row
     e.dataTransfer.setData(ROW_MIME, String(row))
     e.dataTransfer.effectAllowed = 'move'
     const tr = e.currentTarget.closest('tr')
     if (tr) e.dataTransfer.setDragImage(tr, 12, 12)
   }
-  const onDragOver = (e: DragEvent<HTMLTableRowElement>, row: number): void => {
+  /** `pos`: the row's place on screen; the gap is above or below it. */
+  const onDragOver = (e: DragEvent<HTMLTableRowElement>, pos: number): void => {
     if (dragFrom.current === null) return
     e.preventDefault()
     e.dataTransfer.dropEffect = 'move'
     const r = e.currentTarget.getBoundingClientRect()
-    const gap = e.clientY < r.top + r.height / 2 ? row : row + 1
+    const gap = e.clientY < r.top + r.height / 2 ? pos : pos + 1
     if (gap !== dropGap) setDropGap(gap)
   }
   const endDrag = (): void => {
@@ -327,7 +410,8 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
     const from = dragFrom.current
     if (from === null) return
     e.preventDefault()
-    if (dropGap !== null) emit(moveRow(table, from, dropGap))
+    const pos = visible.indexOf(from)
+    if (dropGap !== null && pos >= 0) applyOrder(placeAt(visible, pos, dropGap), null)
     endDrag()
   }
 
@@ -349,7 +433,20 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
   }
 
   const minWidth = GRIP_W + TASK_MIN_W + STATE_W + extras * EXTRA_W + ADD_W
-  const lastRow = visible[visible.length - 1]
+  const sortName = activeSort ? table.headers[activeSort.col] || (activeSort.col === 0 ? t('wsnotes.tasks.colTask') : activeSort.col === 1 ? t('wsnotes.tasks.colStatus') : '') : ''
+  const SortDir = activeSort?.dir === 'desc' ? ArrowDown : ArrowUp
+
+  const sortMenu = (): ContextMenuItem[] => [
+    { label: t('wsnotes.tasks.sortManual'), checked: !activeSort, onClick: () => setSort(null) },
+    ...table.headers.map((h, c) => ({
+      label: h || (c === 0 ? t('wsnotes.tasks.colTask') : c === 1 ? t('wsnotes.tasks.colStatus') : t('wsnotes.tasks.newColumn', { n: c + 1 })),
+      checked: activeSort?.col === c,
+      separated: c === 0,
+      onClick: () => setSort({ col: c, dir: activeSort?.dir ?? 'asc' }),
+    })),
+    { label: t('wsnotes.tasks.sortAsc'), checked: activeSort?.dir === 'asc', disabled: !activeSort, separated: true, onClick: () => activeSort && setSort({ col: activeSort.col, dir: 'asc' }) },
+    { label: t('wsnotes.tasks.sortDesc'), checked: activeSort?.dir === 'desc', disabled: !activeSort, onClick: () => activeSort && setSort({ col: activeSort.col, dir: 'desc' }) },
+  ]
 
   return (
     <div ref={root} className="min-w-0" data-task-grid data-task-readonly={readOnly ? 'true' : 'false'}>
@@ -381,6 +478,42 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
             </button>
           )
         })}
+        <div className="ml-auto flex items-center">
+          {readOnly ? (
+            activeSort && (
+              <span className="flex items-center gap-1 px-1 text-[12px] text-text-secondary" data-task-sort={`${activeSort.col}:${activeSort.dir}`}>
+                <ArrowUpDown size={12} />
+                {sortName}
+                <SortDir size={11} />
+              </span>
+            )
+          ) : (
+            <>
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-label={activeSort ? t('wsnotes.tasks.sortBy', { name: sortName }) : t('wsnotes.tasks.sort')}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect()
+                  setMenu({ kind: 'sort', x: r.left, y: r.bottom + 4 })
+                }}
+                className={cn('flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] transition-colors', activeSort ? 'border-accent-violet/50 bg-accent-violet/15 text-text-primary' : 'border-border text-text-secondary hover:bg-card hover:text-text-primary')}
+                data-task-sort={activeSort ? `${activeSort.col}:${activeSort.dir}` : 'manual'}
+              >
+                <ArrowUpDown size={12} />
+                {activeSort ? sortName : t('wsnotes.tasks.sort')}
+                {activeSort && <SortDir size={11} />}
+              </button>
+              {activeSort && (
+                <Tooltip label={t('wsnotes.tasks.sortClear')} side="bottom">
+                  <button type="button" aria-label={t('wsnotes.tasks.sortClear')} onClick={() => setSort(null)} className="ml-0.5 flex h-5 w-5 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-card hover:text-text-primary" data-task-sort-clear>
+                    <X size={12} />
+                  </button>
+                </Tooltip>
+              )}
+            </>
+          )}
+        </div>
       </div>
       <div className="max-w-full overflow-x-auto rounded-card border border-border">
         <table className="w-full table-fixed border-collapse text-[13px]" style={{ minWidth }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropGap(null) }}>
@@ -397,11 +530,20 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
             <tr className="bg-bg-secondary/60">
               <th aria-hidden />
               {table.headers.map((h, c) => (
-                <th key={c} scope="col" className={cn('p-0 text-left text-[12px] font-medium text-text-secondary', c > 0 && 'border-l border-border')} data-task-col={c}>
+                <th
+                  key={c}
+                  scope="col"
+                  aria-sort={activeSort?.col === c ? (activeSort.dir === 'asc' ? 'ascending' : 'descending') : undefined}
+                  className={cn('p-0 text-left text-[12px] font-medium text-text-secondary', c > 0 && 'border-l border-border')}
+                  data-task-col={c}
+                >
                   {edit?.kind === 'header' && edit.col === c ? (
                     <div className="p-0.5">{field(t('wsnotes.tasks.renameColumn'))}</div>
                   ) : readOnly ? (
-                    <div className="truncate px-2 py-1.5">{h || ' '}</div>
+                    <div className="flex items-center gap-1 px-2 py-1.5">
+                      <span className="min-w-0 truncate">{h || ' '}</span>
+                      {activeSort?.col === c && <SortDir size={11} className="shrink-0 text-accent-violet" aria-hidden />}
+                    </div>
                   ) : (
                     <button
                       type="button"
@@ -411,10 +553,11 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
                       }}
                       onDoubleClick={() => begin({ kind: 'header', col: c })}
                       aria-haspopup="menu"
-                      className="block w-full truncate px-2 py-1.5 text-left transition-colors hover:bg-card hover:text-text-primary"
+                      className="flex w-full items-center gap-1 px-2 py-1.5 text-left transition-colors hover:bg-card hover:text-text-primary"
                       data-task-col-button={c}
                     >
-                      {h || ' '}
+                      <span className="min-w-0 truncate">{h || ' '}</span>
+                      {activeSort?.col === c && <SortDir size={11} className="shrink-0 text-accent-violet" aria-hidden />}
                     </button>
                   )}
                 </th>
@@ -431,15 +574,15 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
             </tr>
           </thead>
           <tbody onDrop={onDrop} onDragOver={(e) => dragFrom.current !== null && e.preventDefault()}>
-            {visible.map((ri) => {
+            {visible.map((ri, vi) => {
               const row = table.rows[ri]
               const st = stateOf(row[1], states)
-              const gapLine = dropGap === ri ? '[&>td]:shadow-[inset_0_2px_0_0_var(--color-accent-violet)]' : dropGap === table.rows.length && ri === lastRow ? '[&>td]:shadow-[inset_0_-2px_0_0_var(--color-accent-violet)]' : ''
+              const gapLine = dropGap === vi ? '[&>td]:shadow-[inset_0_2px_0_0_var(--color-accent-violet)]' : dropGap === visible.length && vi === visible.length - 1 ? '[&>td]:shadow-[inset_0_-2px_0_0_var(--color-accent-violet)]' : ''
               return (
                 <tr
                   key={ri}
                   className={cn('group border-t border-border', gapLine)}
-                  onDragOver={(e) => onDragOver(e, ri)}
+                  onDragOver={(e) => onDragOver(e, vi)}
                   onContextMenu={(e) => {
                     if (readOnly || edit) return
                     e.preventDefault()
@@ -451,7 +594,7 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
                     {!readOnly && (
                       <button
                         type="button"
-                        draggable={canDrag}
+                        draggable={canMove}
                         onDragStart={(e) => onDragStart(e, ri)}
                         onDragEnd={endDrag}
                         onClick={(e) => {
@@ -460,7 +603,7 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
                         }}
                         aria-label={t('wsnotes.tasks.rowMenu')}
                         aria-haspopup="menu"
-                        className={cn('flex h-[30px] w-full items-center justify-center text-text-secondary opacity-0 transition-opacity hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100', canDrag ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer')}
+                        className={cn('flex h-[30px] w-full items-center justify-center text-text-secondary opacity-30 transition-opacity hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100', canMove ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer')}
                         data-task-grip={ri}
                       >
                         <GripVertical size={13} />
@@ -570,8 +713,8 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
         <ContextMenu
           x={menu.x}
           y={menu.y}
-          label={menu.kind === 'row' ? t('wsnotes.tasks.rowMenu') : t('wsnotes.tasks.colMenu')}
-          items={menu.kind === 'row' ? rowMenu(menu.row) : colMenu(menu.col)}
+          label={menu.kind === 'row' ? t('wsnotes.tasks.rowMenu') : menu.kind === 'col' ? t('wsnotes.tasks.colMenu') : t('wsnotes.tasks.sort')}
+          items={menu.kind === 'row' ? rowMenu(menu.row) : menu.kind === 'col' ? colMenu(menu.col) : sortMenu()}
           onClose={() => setMenu(null)}
         />
       )}
@@ -583,10 +726,27 @@ export function TaskGrid({ table, states, readOnly = false, onChange, onEditStat
         cancelLabel={t('common.cancel')}
         danger
         onConfirm={() => {
-          if (confirmCol !== null) emit(deleteColumn(table, confirmCol))
+          if (confirmCol !== null) emitWithSort(deleteColumn(table, confirmCol), sortAfterDelete(sort, confirmCol))
           setConfirmCol(null)
         }}
         onCancel={() => setConfirmCol(null)}
+      />
+      <ConfirmDialog
+        open={pending !== null}
+        title={t('wsnotes.tasks.removeSortTitle')}
+        message={t('wsnotes.tasks.removeSortBody', { name: sortName })}
+        confirmLabel={t('wsnotes.tasks.removeSortConfirm')}
+        cancelLabel={t('common.cancel')}
+        onConfirm={() => {
+          const p = pending
+          setPending(null)
+          // The note changed meanwhile (an agent, the editor): that order no longer fits the rows.
+          if (!p || (p.table !== table && JSON.stringify(p.table.rows) !== JSON.stringify(table.rows))) return
+          // One change, one Ctrl+Z: the order on screen becomes the file's, and the sort goes.
+          onChange({ table: reorderRows(table, p.order), sort: null })
+          if (p.focus) setFocusKey(p.focus)
+        }}
+        onCancel={() => setPending(null)}
       />
     </div>
   )

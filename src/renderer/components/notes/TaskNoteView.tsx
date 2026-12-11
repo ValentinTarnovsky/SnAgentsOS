@@ -12,7 +12,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Plus } from 'lucide-react'
-import { aroundTable, parseTaskNote, stateOf, withStates, withStatusColumn, withTable, type TaskState } from '@shared/taskNote'
+import { aroundTable, parseTaskNote, stateOf, withSort, withStates, withStatusColumn, withTable, type TaskState } from '@shared/taskNote'
 import { useT } from '@/i18n'
 import { TaskGrid, type TaskGridChange } from './TaskGrid'
 import { TaskStatesDialog } from './TaskStatesDialog'
@@ -48,6 +48,7 @@ export function TaskNoteView({ text, docKey, readOnly = false, onText, renderMar
   useEffect(() => {
     undo.current = []
     redo.current = []
+    setStatesOpen(false)
   }, [docKey])
   useEffect(() => {
     if (own.current === null || lf(text) !== own.current) {
@@ -74,6 +75,7 @@ export function TaskNoteView({ text, docKey, readOnly = false, onText, renderMar
   const onChange = (c: TaskGridChange): void => {
     let out = textRef.current
     if (c.states) out = withStates(out, c.states)
+    if (c.sort !== undefined) out = withSort(out, c.sort)
     if (c.table) out = withTable(out, c.table)
     emit(out)
   }
@@ -116,7 +118,9 @@ export function TaskNoteView({ text, docKey, readOnly = false, onText, renderMar
       {before.trim() && <div className="mb-3">{renderMarkdown(before)}</div>}
       {table ? (
         // A new document (a reload, another note) starts the table over: an edit, picker or dialog open on an old row index ends.
-        <TaskGrid key={docKey} table={table} states={parsed.states} readOnly={readOnly} onChange={onChange} onEditStates={() => setStatesOpen(true)} />
+        // Its key must differ from the states dialog's (a sibling): with the same key React lost track of the old
+        // table on a switch and left it on screen, live, under the new one (app 2.15.0).
+        <TaskGrid key={`grid:${docKey}`} table={table} states={parsed.states} sort={parsed.sort} readOnly={readOnly} onChange={onChange} onEditStates={() => setStatesOpen(true)} />
       ) : (
         <div className="flex flex-col items-start gap-2 rounded-card border border-dashed border-border px-4 py-3 text-xs text-text-secondary" data-task-no-table>
           <p>{t('wsnotes.tasks.noTable')}</p>
@@ -134,7 +138,7 @@ export function TaskNoteView({ text, docKey, readOnly = false, onText, renderMar
         </div>
       )}
       {after.trim() && <div className="mt-3">{renderMarkdown(after)}</div>}
-      <TaskStatesDialog key={docKey} open={statesOpen} states={parsed.states} counts={counts} onSave={saveStates} onCancel={() => setStatesOpen(false)} />
+      <TaskStatesDialog key={`states:${docKey}`} open={statesOpen} states={parsed.states} counts={counts} onSave={saveStates} onCancel={() => setStatesOpen(false)} />
     </div>
   )
 }
