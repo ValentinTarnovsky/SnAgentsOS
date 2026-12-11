@@ -153,6 +153,39 @@ check(T.renameColumn(tb, 2, ' Prio ').headers[2] === 'Prio' && T.renameColumn(tb
 check(T.freshColumnName(tb, 'Columna {n}') === 'Columna 4' && T.freshColumnName({ ...tb, headers: ['T', 'E', 'Columna 4'] }, 'Columna {n}') === 'Columna 5', 'freshColumnName picks an unused name')
 check(same(T.withStatusColumn({ headers: ['T'], align: ['left'], rows: [['a']] }, 'Estado'), { headers: ['T', 'Estado'], align: ['left', null], rows: [['a', '']] }) && T.withStatusColumn(tb, 'E') === tb, 'withStatusColumn')
 
+// --- the view sort (app 2.15.0) ---
+const sortMarker = T.taskMarker(STATES, false, { col: 1, dir: 'desc' })
+check(sortMarker === '<!-- snagentsos:tasks {"states":[["Por hacer","idle"],["En curso","working"],["Hecho","done"]],"sort":[1,"desc"]} -->', 'the marker keeps the sort as [col, dir]')
+check(T.taskMarker(STATES, false, null) === marker && T.taskMarker(STATES, false, { col: -1, dir: 'asc' }) === marker && T.taskMarker(STATES, false, { col: 1, dir: 'up' }) === marker, 'no sort, or a bad one, writes the 2.13 marker')
+check(same(T.parseTaskNote(`${sortMarker}\n`).sort, { col: 1, dir: 'desc' }) && T.parseTaskNote(`${marker}\n`).sort === null, 'parseTaskNote reads the sort')
+for (const bad of ['"sort":[1.5,"asc"]', '"sort":["1","asc"]', '"sort":[1,"down"]', '"sort":{"col":1}', '"sort":[-2,"asc"]'])
+  check(T.parseTaskNote(`<!-- snagentsos:tasks {"states":[["A","idle"]],${bad}} -->\n`).sort === null, `a bad sort is ignored: ${bad}`)
+check(T.isTaskNote(`${sortMarker}\n`) && T.isTaskMarkerBlock(sortMarker) && W.noteTitle(`${sortMarker}\n# S\n`) === 'S', 'a marker with a sort is still the marker for the views and the title')
+const sorted = T.withSort(note, { col: 1, dir: 'asc' })
+check(sorted === note.replace(marker, T.taskMarker(STATES, false, { col: 1, dir: 'asc' })), 'withSort rewrites only the marker line')
+check(T.withSort(sorted, null) === note && T.withSort('# no marker', { col: 1, dir: 'asc' }) === '# no marker', 'withSort null drops it; a plain note stays')
+const crSorted = T.withSort(note.replace(/\n/g, '\r\n'), { col: 0, dir: 'asc' })
+check(!/[^\r]\n/.test(crSorted) && same(T.parseTaskNote(crSorted).sort, { col: 0, dir: 'asc' }), 'withSort keeps CRLF')
+check(same(T.parseTaskNote(T.withStates(sorted, STATES.slice(0, 2))).sort, { col: 1, dir: 'asc' }), 'withStates keeps the sort')
+const sortOff = T.disableTasks(sorted)
+check(same(T.parseTaskNote(sortOff).sort, { col: 1, dir: 'asc' }) && T.enableTasks(sortOff, LABELS) === sorted, 'task mode off and on keeps the sort')
+check(same(T.parseTaskNote(T.withTable(sorted, T.insertRow(T.parseTaskNote(sorted).table, 0, ['x', 'Hecho']))).sort, { col: 1, dir: 'asc' }), 'a table edit keeps the sort')
+
+const st = { headers: ['T', 'E', 'N'], align: [null, null, null], rows: [['a', 'Hecho', 'item 10'], ['b', '', 'item 2'], ['c', 'Por hacer', ''], ['d', 'Raro', 'Item 1'], ['e', 'hecho', 'item 2'], ['f', 'En curso', 'b']] }
+const names = (order) => order.map((i) => st.rows[i][0]).join('')
+check(names(T.sortedRowOrder(st, STATES, null)) === 'abcdef' && names(T.sortedRowOrder(st, STATES, { col: 9, dir: 'asc' })) === 'abcdef', 'no sort, or a column that is gone: the file order')
+check(names(T.sortedRowOrder(st, STATES, { col: 1, dir: 'asc' })) === 'cfaebd', 'by state: the order of the states, ties in file order, empty and unknown last')
+check(names(T.sortedRowOrder(st, STATES, { col: 1, dir: 'desc' })) === 'aefcbd', 'by state descending: Done first, empty and unknown still last')
+check(names(T.sortedRowOrder(st, [STATES[2], STATES[0], STATES[1]], { col: 1, dir: 'asc' })) === 'aecfbd', 'the states dialog order is the sort order')
+check(names(T.sortedRowOrder(st, STATES, { col: 2, dir: 'asc' }, 'es')) === 'fdbeac', 'by text: numbers as numbers, case-insensitive, stable, empty last')
+check(names(T.sortedRowOrder(st, STATES, { col: 2, dir: 'desc' }, 'es')) === 'abedfc', 'by text descending, empty still last')
+check(names(T.sortedRowOrder(st, STATES, { col: 0, dir: 'desc' }, 'es')) === 'fedcba', 'by the task column')
+check(st.rows.map((r) => r[0]).join('') === 'abcdef', 'sorting never touches the table')
+check(same(T.reorderRows(st, [2, 0, 1, 3, 4, 5]).rows.map((r) => r[0]), ['c', 'a', 'b', 'd', 'e', 'f']) && T.reorderRows(st, [0, 1, 2, 3, 4, 5]) === st, 'reorderRows')
+check(same(T.reorderRows(st, [5, 5, 9, -1, 4]).rows.map((r) => r[0]), ['f', 'e', 'a', 'b', 'c', 'd']), 'reorderRows skips repeats and bad indexes, keeps the rows it misses')
+check(same(T.sortAfterInsert({ col: 2, dir: 'asc' }, 2), { col: 3, dir: 'asc' }) && same(T.sortAfterInsert({ col: 1, dir: 'asc' }, 2), { col: 1, dir: 'asc' }) && T.sortAfterInsert(null, 2) === null, 'a column inserted before the sorted one moves the sort')
+check(T.sortAfterDelete({ col: 2, dir: 'asc' }, 2) === null && same(T.sortAfterDelete({ col: 3, dir: 'desc' }, 2), { col: 2, dir: 'desc' }) && same(T.sortAfterDelete({ col: 1, dir: 'asc' }, 2), { col: 1, dir: 'asc' }), 'deleting the sorted column drops the sort; a later one shifts')
+
 // --- the meta that travels ---
 const meta = { id: 'n-1', title: 'x', updatedAt: 1, size: 2, rev: '1-2', tasks: true }
 check(same(W.wireNoteMeta(meta), { id: 'n-1', title: 'x', updatedAt: 1, size: 2, rev: '1-2' }), 'wireNoteMeta keeps only the fields phones and guests know')

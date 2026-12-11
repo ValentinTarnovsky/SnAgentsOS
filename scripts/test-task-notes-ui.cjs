@@ -2,7 +2,11 @@
 // the production WorkspaceView with fake window.snApi.wsNotes over in-memory
 // notes, driven with real key events. A new task table, quick entry of
 // tasks, the state picker (pick and create), a new column renamed in place,
-// Tab between cells, the state filter, the row menu, undo, dragging a row,
+// Tab between cells, the state filter, the row menu (move up and down too),
+// undo, dragging a row, two task notes switched back and forth (2.15.0: the
+// old table stayed on screen under the new one), the view sort (button,
+// column menu, a state change moving its row, a move while sorted asking to
+// remove the sort), Alt+arrows moving a row,
 // the states dialog renaming cells, Edit and Split keeping the editor and
 // the table in step, the task toggle both ways, a read-only table, and the
 // editor that comes back from Preview with what was typed (before 2.13.0 it
@@ -103,6 +107,14 @@ window.smoke = {
   noteIds: () => Object.keys(notes),
   menu: () => qa('[role=menu] [role=menuitem]').map((b) => b.textContent),
   menuClick: (label) => qa('[role=menu] [role=menuitem]').find((b) => b.textContent === label).click(),
+  radios: () => qa('[role=menu] [role=menuitemradio]').map((b) => b.textContent + (b.getAttribute('aria-checked') === 'true' ? '*' : '') + (b.getAttribute('aria-disabled') === 'true' ? '!' : '')),
+  radioClick: (label) => qa('[role=menu] [role=menuitemradio]').find((b) => b.textContent === label).click(),
+  grids: () => qa(panel + '[data-task-grid]').length,
+  sortState: () => q(panel + '[data-task-sort]')?.dataset.taskSort ?? null,
+  ariaSort: () => qa(panel + 'th[data-task-col]').map((th) => th.getAttribute('aria-sort') || ''),
+  activeCell: () => document.activeElement?.getAttribute('data-task-cell') ?? null,
+  confirm: () => q('[data-confirm]')?.click(),
+  hasConfirm: () => !!q('[data-confirm]'),
   editorText: () => { const els = qa(panel + '[data-code-editor]'); return els.length ? els[0].querySelector('.cm-content').innerText.replace(/\u00a0/g, ' ').trimEnd() : null },
   focusEditor: () => { const cm = q(panel + '[data-code-editor] .cm-content'); if (!cm) return false; cm.focus(); return document.activeElement === cm },
   previewText: () => q(panel + '[data-note-preview]')?.textContent ?? '',
@@ -232,13 +244,13 @@ app.whenReady().then(async()=>{
  // The row menu, then undo and redo.
  ok(await js("smoke.focus('[data-notes-panel] [data-task-grip=\"1\"]')"),'the grip takes the focus (as a press would)');
  await js("smoke.click('[data-notes-panel] [data-task-grip=\"1\"]')");
- await until('smoke.menu().length===4','the grip opens the row menu');
- eq(await js('smoke.menu()'),['Insertar arriba','Insertar abajo','Duplicar','Borrar tarea'],'the row menu');
+ await until('smoke.menu().length===6','the grip opens the row menu');
+ eq(await js('smoke.menu()'),['Insertar arriba','Insertar abajo','Subir','Bajar','Duplicar','Borrar tarea'],'the row menu');
  await press('Escape');
  await until('smoke.menu().length===0','Esc closes the row menu');
  eq(await js('smoke.drawer()'),'notes','and only the menu: the drawer stays');
  await js("smoke.click('[data-notes-panel] [data-task-grip=\"1\"]')");
- await until('smoke.menu().length===4','the row menu again');
+ await until('smoke.menu().length===6','the row menu again');
  await js("smoke.menuClick('Borrar tarea')");
  await until('smoke.rows().length===1','the task is deleted');
  ok(await js("smoke.focus('[data-notes-panel] [data-task-cell=\"0:1\"]')"),'focus on the table');
@@ -303,7 +315,7 @@ app.whenReady().then(async()=>{
  eq(await js('smoke.filters()'),['Todas 3','Por hacer1','Haciendo1','Hecho0','Bloqueado1'],'with the same custom states');
  // Insert below from the row menu opens the new row's task for typing.
  await js("smoke.click('[data-notes-panel] [data-task-grip=\"0\"]')");
- await until('smoke.menu().length===4','the row menu of the first task');
+ await until('smoke.menu().length===6','the row menu of the first task');
  await js("smoke.menuClick('Insertar abajo')");
  await until("smoke.rows().length===4&&smoke.activeIsInput()&&smoke.inputValue()===''",'an empty task below, its field open');
  await type('Nueva abajo');
@@ -328,8 +340,106 @@ app.whenReady().then(async()=>{
  await type(' tres');
  await until("smoke.saved()==='uno dos tres'",'and the next keys save on top of it');
 
+ // Two task notes (2.15.0): switching back and forth shows one table, the open note's, and writes nothing.
+ await js("smoke.click('[data-notes-new-tasks]')");
+ await until("smoke.calls.noteCreates.length===3&&smoke.has('[data-notes-panel] [data-task-grid]')",'a second task table');
+ await js("window.__noteId=smoke.noteIds()[2]");
+ await js("smoke.click('[data-notes-panel] [data-task-new]')");
+ await until('smoke.activeIsInput()','its new task field');
+ await type('Segunda nota');
+ await press('Return');
+ await press('Escape');
+ await until("smoke.rows().length===1&&smoke.rows()[0][0]==='Segunda nota'",'the second note has its own task');
+ await until("smoke.saved().includes('| Segunda nota | Por hacer |')",'and saves it');
+ const writes=await js('smoke.calls.noteWrites.length');
+ for(const [id,first,count] of [['n-1','Probar la voz',4],['n-3','Segunda nota',1],['n-1','Probar la voz',4],['n-3','Segunda nota',1],['n-1','Probar la voz',4]]){
+  await js("smoke.click('[data-note-row=\""+id+"\"]')");
+  await until("smoke.grids()===1&&smoke.rows().length==="+count+"&&smoke.rows()[0][0]==='"+first+"'",'switching to '+id+' shows its table alone');
+ }
+ await wait(700);
+ eq(await js('smoke.calls.noteWrites.length'),writes,'switching notes writes nothing');
+ await js("window.__noteId='n-1'");
+ await shot('task-notes-switched');
+
+ // The view sort: the Sort button, by state, then descending.
+ eq(await js('smoke.sortState()'),'manual','no sort yet');
+ await js("smoke.click('[data-notes-panel] [data-task-sort]')");
+ await until('smoke.radios().length===6','the Sort menu');
+ eq(await js('smoke.radios()'),['Manual (arrastrar)*','Tarea','Estado','Prioridad','Ascendente!','Descendente!'],'Manual, every column, and the direction (off while manual)');
+ await js("smoke.radioClick('Estado')");
+ await until("smoke.sortState()==='1:asc'",'sorted by state');
+ eq((await js('smoke.rows()')).map((r)=>r[0]),['Nueva abajo','Desde el editor','Escribir la doc','Probar la voz'],'in the order of the states, ties in the manual order');
+ await js("smoke.click('[data-notes-panel] [data-task-sort]')");
+ await until('smoke.radios().length===6','the Sort menu again');
+ eq(await js('smoke.radios()'),['Manual (arrastrar)','Tarea','Estado*','Prioridad','Ascendente*','Descendente'],'the checks follow the sort');
+ await js("smoke.radioClick('Descendente')");
+ await until("smoke.sortState()==='1:desc'",'descending');
+ eq((await js('smoke.rows()')).map((r)=>r[0]),['Probar la voz','Escribir la doc','Nueva abajo','Desde el editor'],'the last state first');
+ eq(await js('smoke.ariaSort()'),['','descending',''],'the state header shows the sort');
+ await until("smoke.saved().startsWith('<!-- snagentsos:tasks {\"states\":[[\"Por hacer\",\"idle\"],[\"Haciendo\",\"working\"],[\"Hecho\",\"done\"],[\"Bloqueado\",\"action\"]],\"sort\":[1,\"desc\"]} -->')",'the sort is saved in the marker');
+ ok(await js("smoke.saved().includes('| Probar la voz | Bloqueado | |\\n| Nueva abajo | Por hacer | |\\n| Escribir la doc | Haciendo | Alta |\\n| Desde el editor | Por hacer | |')"),'and the file keeps the manual order',await js('smoke.saved()'));
+ // A state change moves the row to its place.
+ await js("smoke.click('[data-notes-panel] [data-task-state=\"3\"]')");
+ await until("smoke.has('[data-task-picker-option=\"Bloqueado\"]')",'the picker on a sorted table');
+ await js("smoke.click('[data-task-picker-option=\"Bloqueado\"]')");
+ await until("JSON.stringify(smoke.rows().map((r)=>r[0]))===JSON.stringify(['Probar la voz','Desde el editor','Escribir la doc','Nueva abajo'])",'a new state moves the task to its group');
+ // The sort stays with the note.
+ await js("smoke.click('[data-note-row=\"n-3\"]')");
+ await until("smoke.grids()===1&&smoke.rows()[0][0]==='Segunda nota'&&smoke.sortState()==='manual'",'the other note has no sort');
+ await js("smoke.click('[data-note-row=\"n-1\"]')");
+ await until("smoke.grids()===1&&smoke.sortState()==='1:desc'&&smoke.rows()[1][0]==='Desde el editor'",'back on the first note, its sort');
+ await shot('task-notes-sorted');
+
+ // Moving a row while sorted asks to remove the sort; yes keeps the order on screen, with the move.
+ await js('smoke.dragOver(0,2,true)');await frame();
+ await js('smoke.drop(2)');
+ await until('smoke.hasConfirm()','a drag while sorted asks first');
+ await js('smoke.confirm()');
+ await until("smoke.sortState()==='manual'",'the sort is gone');
+ eq((await js('smoke.rows()')).map((r)=>r[0]),['Desde el editor','Escribir la doc','Probar la voz','Nueva abajo'],'the order on screen, with the move, is the manual one');
+ await until("smoke.saved().includes('| Desde el editor | Bloqueado | |\\n| Escribir la doc | Haciendo | Alta |\\n| Probar la voz | Bloqueado | |\\n| Nueva abajo | Por hacer | |')&&!smoke.saved().split('\\n')[0].includes('sort')",'saved: rows in that order, no sort in the marker');
+ ok(await js("smoke.focus('[data-notes-panel] [data-task-cell=\"0:1\"]')"),'focus on the table');
+ await press('Z',['control']);
+ await until("smoke.sortState()==='1:desc'&&smoke.rows()[0][0]==='Probar la voz'",'one Ctrl+Z brings the sort back');
+ await press('Y',['control']);
+ await until("smoke.sortState()==='manual'&&smoke.rows()[0][0]==='Desde el editor'",'and Ctrl+Y removes it again');
+
+ // Alt+Down and Alt+Up move the focused task; the focus goes with it.
+ ok(await js("smoke.focus('[data-notes-panel] [data-task-cell=\"0:0\"]')"),'focus the first task');
+ await press('Down',['alt']);
+ await until("smoke.rows()[1][0]==='Desde el editor'&&smoke.activeCell()==='1:0'",'Alt+Down moves it down, the focus follows');
+ await press('Up',['alt']);
+ await until("smoke.rows()[0][0]==='Desde el editor'&&smoke.activeCell()==='0:0'",'Alt+Up moves it back');
+ // The row menu moves too.
+ await js("smoke.click('[data-notes-panel] [data-task-grip=\"3\"]')");
+ await until('smoke.menu().length===6','the row menu of the last task');
+ eq(await js("[...document.querySelectorAll('[role=menu] [role=menuitem]')].filter((b)=>b.getAttribute('aria-disabled')==='true').map((b)=>b.textContent)"),['Bajar'],'the last task cannot go down');
+ await js("smoke.menuClick('Subir')");
+ await until("smoke.rows()[2][0]==='Nueva abajo'&&smoke.rows()[3][0]==='Probar la voz'",'Move up from the row menu');
+ // The column menu sorts too, and the chip's X removes it.
+ await js("smoke.click('[data-notes-panel] [data-task-col-button=\"0\"]')");
+ await until("smoke.menu().includes('Ordenar descendente')",'the column menu offers the sort');
+ await js("smoke.menuClick('Ordenar descendente')");
+ await until("smoke.sortState()==='0:desc'",'sorted by task, descending');
+ eq((await js('smoke.rows()')).map((r)=>r[0]),['Probar la voz','Nueva abajo','Escribir la doc','Desde el editor'],'by the task text');
+ await js("smoke.click('[data-notes-panel] [data-task-col-button=\"0\"]')");
+ await until("smoke.menu().includes('Quitar el orden')",'the sorted column offers to remove it');
+ await press('Escape');
+ await until('smoke.menu().length===0','menu closed');
+ await js("smoke.click('[data-notes-panel] [data-task-sort-clear]')");
+ await until("smoke.sortState()==='manual'&&smoke.rows()[0][0]==='Desde el editor'",'the X goes back to the manual order');
+ // A filter turns moving off (the menu has no Move up / Move down).
+ await js("smoke.click('[data-notes-panel] [data-task-filter=\"Bloqueado\"]')");
+ await until('smoke.rows().length===2','filtered');
+ await js("smoke.click('[data-notes-panel] [data-task-grip=\"0\"]')");
+ await until('smoke.menu().length===4','the row menu while filtered');
+ ok(!(await js("smoke.menu().includes('Subir')")),'no moves while filtered');
+ await press('Escape');
+ await js("smoke.click('[data-notes-panel] [data-task-filter=\"all\"]')");
+ await until('smoke.rows().length===4','all again');
+
  if(failures.length)throw new Error(failures.join('\n'));
- console.log('PASS: '+n+' task note UI checks (new task table, quick entry, state picker pick and create, new column renamed, Tab, filter, row menu, undo and redo, drag, states dialog rename, Edit and Split in step with the table, toggle off and on, list mark, read-only table, editor back from Preview with the typed text); screenshots '+__dirname);
+ console.log('PASS: '+n+' task note UI checks (new task table, quick entry, state picker pick and create, new column renamed, Tab, filter, row menu, undo and redo, drag, states dialog rename, Edit and Split in step with the table, toggle off and on, list mark, read-only table, editor back from Preview with the typed text, two task notes switched with one table, view sort, move while sorted, Alt+arrows, row menu moves); screenshots '+__dirname);
  w.destroy();app.quit();
 }).catch((e)=>{console.error(e);app.exit(1)});
 `
