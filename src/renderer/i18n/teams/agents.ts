@@ -119,6 +119,7 @@ export const agentsEn = {
   'teams.mode.qa': 'QA',
   'teams.mode.lead': 'Lead',
   'teams.mode.free': 'Direct request',
+  'teams.mode.pr': 'Pull request text',
 
   // Why a run started
   'teams.trigger.assigned': 'a task was assigned',
@@ -143,6 +144,7 @@ export const agentsEn = {
   'teams.trigger.triage': 'new tasks to sort',
   'teams.trigger.leadApproval': 'a plan to approve',
   'teams.trigger.manual': 'you ran it',
+  'teams.trigger.prText': 'QA approved: the pull request text is next',
 
   // Why a run does not start now
   'teams.defer.disabled': 'Teams is off',
@@ -287,6 +289,7 @@ export const agentsEs: Record<keyof typeof agentsEn, string> = {
   'teams.mode.qa': 'QA',
   'teams.mode.lead': 'Líder',
   'teams.mode.free': 'Pedido directo',
+  'teams.mode.pr': 'Texto del pull request',
 
   // Why a run started
   'teams.trigger.assigned': 'le asignaron una tarea',
@@ -311,6 +314,7 @@ export const agentsEs: Record<keyof typeof agentsEn, string> = {
   'teams.trigger.triage': 'tareas nuevas para ordenar',
   'teams.trigger.leadApproval': 'un plan para aprobar',
   'teams.trigger.manual': 'la ejecutaste vos',
+  'teams.trigger.prText': 'QA aprobó: sigue el texto del pull request',
 
   // Why a run does not start now
   'teams.defer.disabled': 'Equipos está apagado',

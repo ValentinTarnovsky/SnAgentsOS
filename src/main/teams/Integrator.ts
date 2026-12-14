@@ -47,8 +47,11 @@ import { dirname, join, resolve, win32 } from 'path'
 import { stripAnsi } from '@shared/ansi'
 import { BRAND, LEGACY_BRAND } from '@shared/brand'
 import { TEAM_DIR } from '@shared/teamDefinition'
-import { DIFF_STAT_TOP_MAX, TEAM_LOGS_MAX_BYTES, TEAM_LOG_TTL_MS, type IntegrateError, type IntegrateStep, type ResolvedRepo, type TeamTask } from '@shared/teams'
-import type { DiffStat, IntegratePreview, IntegrateProgressEvt, IntegrateStepState, VerifyNote } from '@shared/team-protocol'
+import {
+  AI_ATTRIBUTION_RE, DIFF_STAT_TOP_MAX, PR_PUSH_REMOTE, TEAM_LOGS_MAX_BYTES, TEAM_LOG_TTL_MS, taskNumOf,
+  type IntegrateError, type IntegrateStep, type ResolvedRepo, type TaskPr, type TeamTask,
+} from '@shared/teams'
+import type { DiffStat, IntegratePreview, IntegrateProgressEvt, IntegrateStepState, PrLanding, VerifyNote } from '@shared/team-protocol'
 import { verifyInstalls, type VerifySuggestion } from '@shared/verifyDetect'
 import type { WorktreeInspectRes } from '@shared/worktree-types'
 import { gitErrorCode, gitExitCode, type GitRunner } from '../git/gitExec'
@@ -57,6 +60,7 @@ import { parseWorktreeList, unlinkLink } from '../git/WorktreeService'
 import type { PathGuard, RemoveOptions, RemoveResult } from '../migration/safeRemove'
 import { childrenSince, childrenSinceSync, CREATION_CLOCK_SLACK_MS } from '../proc/treeKill'
 import { VERIFY_NOTE_EN } from './flow/integrate'
+import type { GhApi } from './ghCli'
 import type { TeamWorktreeApi } from './TaskWorktrees'
 import { INTEGRATE_HOLDER_PREFIX, type WriteLocks } from './WriteLocks'
 
@@ -69,6 +73,10 @@ export const INTEGRATE_GIT_TIMEOUT_MS = 120_000
 export const INTEGRATE_LAND_TIMEOUT_MS = 10 * 60_000
 /** Every other git call (tips, counts, status, var, update-ref). */
 export const INTEGRATE_QUERY_MS = 15_000
+/** App 2.16.0: the push of a task branch to the user's fork (a large first push of a fork may take a while). */
+export const PR_PUSH_TIMEOUT_MS = 5 * 60_000
+/** App 2.16.0: the commit messages a pull request landing reads for AI attribution lines, at most. */
+const PR_COMMITS_READ_MAX = 200
 /** The verify output tail a progress event and a failed task carry (UTF-8 bytes, redacted). */
 export const VERIFY_TAIL_MAX_BYTES = 8 * 1024
 /** A verify log stops growing here (a marker line says so). */
@@ -92,7 +100,7 @@ const PATHSPEC_CHUNK_CHARS = 16_000
 
 /** Temp trees and message files of an integrate: `<taskId>-<ts>` and `<taskId>-<ts>.msg`; the sweep removes nothing else. */
 const TEMP_NAME_RE = /^t-[0-9]{1,5}-[0-9]{1,16}$/
-const MSG_NAME_RE = /^t-[0-9]{1,5}-[0-9]{1,16}\.msg$/
+const MSG_NAME_RE = /^t-[0-9]{1,5}-[0-9]{1,16}\.(?:msg|json)$/
 /** Verify logs: `<taskId>-<ts>.log`. */
 export const VERIFY_LOG_RE = /^t-[0-9]{1,5}-[0-9]{1,16}\.log$/
 const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
@@ -129,7 +137,8 @@ export type VerifyRunner = RunVerify & {
 }
 
 export type IntegrateResult =
-  | { ok: true; mergeSha: string; base: string; landed: 'ffOnly' | 'updateRef' | 'alreadyMerged'; verifyTail?: string; verifyNote?: VerifyNote; mergeBase?: string }
+  /** `landed: 'pr'` (app 2.16.0): `mergeSha` is the tip that was pushed and `pr` the pull request on GitHub. */
+  | { ok: true; mergeSha: string; base: string; landed: 'ffOnly' | 'updateRef' | 'alreadyMerged' | 'pr'; verifyTail?: string; verifyNote?: VerifyNote; mergeBase?: string; pr?: Omit<TaskPr, 'at'> }
   /** `verifyNote`: the verify's, also for a failure after it; `landing`: a failure at step land whose mode was known. */
   | { ok: false; error: IntegrateError; step: IntegrateStep; files?: string[]; tail?: string; verifyNote?: VerifyNote; landing?: 'ffOnly' | 'updateRef'; mergeBase?: string }
 
@@ -146,6 +155,8 @@ export interface IntegratorDeps {
   now: () => number
   progress: (e: IntegrateProgressEvt) => void
   log?: (line: string) => void
+  /** App 2.16.0: GitHub, for a repo that lands as a pull request; absent: such a landing answers `no_gh`. */
+  gh?: GhApi
 }
 
 type Landing = { mode: 'ffOnly' | 'updateRef' } | { blocked: IntegrateError; path?: string; files?: string[]; filesMore?: number }
@@ -201,6 +212,28 @@ export function mergeMessage(branch: string, title: string, taskId: string): str
   let t = title.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
   if (t.length > MERGE_TITLE_MAX) t = `${t.slice(0, MERGE_TITLE_MAX - 3).trimEnd()}...`
   return `Merge ${branch}: ${t} (${taskId})\n`
+}
+
+/**
+ * App 2.16.0: the branch a task's pull request is pushed as on the user's fork: the PR title as a slug (lowercase
+ * ASCII, other characters to `-`, at most 48) and the task number, `fix-the-tab-completion-npe-12`.
+ */
+export function prBranchOf(task: Pick<TeamTask, 'id' | 'title' | 'prText'>): string {
+  const slug = (task.prText?.title ?? task.title)
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 48)
+    .replace(/-+$/, '')
+  return `${slug || 'change'}-${taskNumOf(task.id) ?? 0}`
+}
+
+/** App 2.16.0: the owner and name of a github.com remote URL (https, ssh or scp form), or null for anything else. */
+export function githubRepoOfUrl(url: string): { owner: string; name: string } | null {
+  const m = /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i.exec(url.trim())
+  return m && m[2] !== '.' && m[2] !== '..' ? { owner: m[1], name: m[2] } : null
 }
 
 /** Why a task worktree cannot be integrated (design 3.7 preflight), or null. */
@@ -592,9 +625,9 @@ export class Integrator {
     }
   }
 
-  private async count(teamId: string, cwd: string, range: string): Promise<number> {
+  private async count(teamId: string, cwd: string, range: string, merges = false): Promise<number> {
     try {
-      const n = Number((await this.git(teamId, ['rev-list', '--count', range], cwd)).trim())
+      const n = Number((await this.git(teamId, ['rev-list', '--count', ...(merges ? ['--merges'] : []), range], cwd)).trim())
       return Number.isInteger(n) && n >= 0 ? n : 0
     } catch {
       return 0
@@ -744,6 +777,40 @@ export class Integrator {
   }
 
   /**
+   * App 2.16.0: what a pull request landing needs, read only: the PR writer's text (no AI attribution line in it), the
+   * task's commits since its base (no merge commit, no AI attribution line in any message), and `origin` a GitHub repo of
+   * the user gh is logged in as (the fork). The head (`owner:branch`) it would push, or the first thing missing.
+   */
+  private async prCheck(teamId: string, repo: ResolvedRepo & { pr: NonNullable<ResolvedRepo['pr']> }, task: TeamTask, baseTip: string, tip: string): Promise<{ ok: true; landing: PrLanding; branch: string; owner: string } | { ok: false; error: IntegrateError; tail?: string }> {
+    const text = task.prText
+    if (!text || !text.title.trim() || !text.body.trim()) return { ok: false, error: 'pr_text_missing' }
+    if (AI_ATTRIBUTION_RE.test(text.title) || AI_ATTRIBUTION_RE.test(text.body)) return { ok: false, error: 'ai_trailer' }
+    const root = repo.repoRoot
+    if ((await this.count(teamId, root, `${baseTip}..${tip}`, true)) > 0) return { ok: false, error: 'merge_commits' }
+    let messages: string
+    try {
+      messages = await this.git(teamId, ['log', '--no-color', '--format=%B%x00', `--max-count=${PR_COMMITS_READ_MAX}`, `${baseTip}..${tip}`], root)
+    } catch (e) {
+      return { ok: false, error: gitErrorCode(e) === 'timeout' ? 'timeout' : 'git_error', tail: gitTail(e) }
+    }
+    if (messages.split('\0').some((m) => AI_ATTRIBUTION_RE.test(m))) return { ok: false, error: 'ai_trailer' }
+    let url = ''
+    try {
+      url = (await this.git(teamId, ['remote', 'get-url', '--push', PR_PUSH_REMOTE], root)).trim()
+    } catch {
+      url = ''
+    }
+    const fork = githubRepoOfUrl(url)
+    if (!fork) return { ok: false, error: 'not_own_fork' }
+    const gh = this.deps.gh
+    const login = gh ? await gh.user() : null
+    if (!gh || !login) return { ok: false, error: 'no_gh' }
+    if (fork.owner.toLowerCase() !== login.toLowerCase()) return { ok: false, error: 'not_own_fork' }
+    const branch = prBranchOf(task)
+    return { ok: true, branch, owner: fork.owner, landing: { mode: 'pr', upstream: repo.pr.upstream, head: `${fork.owner}:${branch}`, title: text.title, draft: repo.pr.draft } }
+  }
+
+  /**
    * The preview of design 6.1 (read only): tips, counts, the diff stat, whether the tip is already in the base,
    * whether the merge touches the team definition, the verify command (`installs` when it installs dependencies: the
    * temp tree then gets no node_modules junction) and where it would land (a dirty checkout names its files). A
@@ -771,13 +838,22 @@ export class Integrator {
     const holder = integrateHolder(teamId, task.id)
     out.tip = await this.sha(teamId, repo.repoRoot, `refs/heads/${wt.branch}`)
     out.baseTip = await this.sha(teamId, repo.repoRoot, `refs/heads/${wt.baseBranch}`)
-    // B6 review: what the branch adds since the merge base (what the merge would bring) against the user's untracked
-    // and ignored files too; the land checks the merge commit itself again.
-    const land = await this.landing(teamId, repo, wt.baseBranch, holder, out.tip && out.baseTip ? [`${out.baseTip}...${out.tip}`] : undefined)
-    out.landing =
-      'mode' in land
-        ? { mode: land.mode }
-        : { blocked: land.blocked, ...(land.path ? { path: land.path } : {}), ...(land.files?.length ? { files: land.files } : {}), ...(land.filesMore ? { filesMore: land.filesMore } : {}) }
+    const prRepo = repo.pr ? (repo as ResolvedRepo & { pr: NonNullable<ResolvedRepo['pr']> }) : null
+    if (prRepo) {
+      // App 2.16.0: nothing lands in the user's checkout; the pull request is what it would open.
+      if (out.tip && out.baseTip) {
+        const pr = await this.prCheck(teamId, prRepo, task, out.baseTip, out.tip)
+        out.landing = pr.ok ? pr.landing : { blocked: pr.error }
+      }
+    } else {
+      // B6 review: what the branch adds since the merge base (what the merge would bring) against the user's untracked
+      // and ignored files too; the land checks the merge commit itself again.
+      const land = await this.landing(teamId, repo, wt.baseBranch, holder, out.tip && out.baseTip ? [`${out.baseTip}...${out.tip}`] : undefined)
+      out.landing =
+        'mode' in land
+          ? { mode: land.mode }
+          : { blocked: land.blocked, ...(land.path ? { path: land.path } : {}), ...(land.files?.length ? { files: land.files } : {}), ...(land.filesMore ? { filesMore: land.filesMore } : {}) }
+    }
     let insp: WorktreeInspectRes
     try {
       insp = await this.deps.worktrees.inspect({ path: wt.path, base: wt.base })
@@ -803,7 +879,8 @@ export class Integrator {
     } catch {
       out.touchesDefinition = false
     }
-    if (!out.error && !out.alreadyMerged && !(await this.identityOk(teamId, repo.repoRoot))) out.error = 'no_identity'
+    // A pull request landing makes no commit: it needs no committer identity.
+    if (!prRepo && !out.error && !out.alreadyMerged && !(await this.identityOk(teamId, repo.repoRoot))) out.error = 'no_identity'
     return out
   }
 
@@ -876,7 +953,10 @@ export class Integrator {
         return { ok: false, error: 'busy', step: 'preflight' }
       }
       try {
-        return await this.serialRepo(locks.key(repo.repoRoot), () => this.run(teamId, repo, task, wt, o, holder, ev, () => this.haltGen !== gen))
+        const halted = (): boolean => this.haltGen !== gen
+        return await this.serialRepo(locks.key(repo.repoRoot), () =>
+          repo.pr ? this.runPr(teamId, repo as ResolvedRepo & { pr: NonNullable<ResolvedRepo['pr']> }, task, wt, o, holder, ev, halted) : this.run(teamId, repo, task, wt, o, holder, ev, halted),
+        )
       } catch (err) {
         this.deps.log?.(`integrate ${teamId} ${task.id} failed ${(err as Error).name}`)
         return { ok: false, error: 'git_error', step: 'cleanup' }
@@ -1047,6 +1127,178 @@ export class Integrator {
       this.inFlight.delete(msg)
       await this.pruneVerifyLogs(teamId)
       ev('cleanup', 'ok')
+    }
+  }
+
+  /**
+   * App 2.16.0, a task that lands as a pull request: 1 preflight (the worktree as for a merge, the tip the preview showed,
+   * and prCheck), 2 temp + 3 verify only when a verify runs (a detached tree at the tip: nothing is merged), 4 push of
+   * the tip to `origin` as prBranchOf (never forced; gh's login as the only credential helper, hooks off), 5 the pull
+   * request through gh (an open one of the same head is taken as is: a retry never opens a second one), 6 cleanup.
+   * Nothing of the user's checkout moves. `merge` and `land` are always skipped.
+   */
+  private async runPr(
+    teamId: string,
+    repo: ResolvedRepo & { pr: NonNullable<ResolvedRepo['pr']> },
+    task: TeamTask,
+    wt: NonNullable<TeamTask['worktree']>,
+    o: { expectTip: string; verify?: { command: string; timeoutMs: number } },
+    holder: string,
+    ev: (step: IntegrateStep, state: IntegrateStepState, extra?: Partial<IntegrateProgressEvt>) => void,
+    halted: () => boolean,
+  ): Promise<IntegrateResult> {
+    const root = repo.repoRoot
+    const failAt = (step: IntegrateStep, error: IntegrateError, extra: { tail?: string; verifyNote?: VerifyNote } = {}): IntegrateResult => {
+      const note = extra.verifyNote ? { verifyNote: extra.verifyNote } : {}
+      ev(step, 'failed', { error, ...(extra.tail ? { logTail: extra.tail } : {}), ...(step === 'verify' ? note : {}) })
+      return { ok: false, error, step, ...(extra.tail ? { tail: extra.tail } : {}), ...note }
+    }
+
+    // 1. preflight
+    ev('preflight', 'running')
+    if (halted()) return failAt('preflight', 'interrupted')
+    let insp: WorktreeInspectRes
+    try {
+      insp = await this.deps.worktrees.inspect({ path: wt.path, base: wt.base })
+    } catch {
+      return failAt('preflight', 'git_error')
+    }
+    const pre = preflightError(insp, wt.branch)
+    if (pre) return failAt('preflight', pre)
+    const expect = o.expectTip.toLowerCase()
+    if ((insp.tip ?? '').toLowerCase() !== expect) return failAt('preflight', 'busy')
+    const tip = await this.sha(teamId, root, `refs/heads/${wt.branch}`)
+    const baseTip = await this.sha(teamId, root, `refs/heads/${wt.baseBranch}`)
+    if (!tip || !baseTip) return failAt('preflight', 'git_error')
+    if (tip !== expect) return failAt('preflight', 'busy')
+    const check = await this.prCheck(teamId, repo, task, baseTip, tip)
+    if (!check.ok) return failAt('preflight', check.error, check.tail ? { tail: check.tail } : {})
+    if (halted()) return failAt('preflight', 'interrupted')
+    ev('preflight', 'ok')
+    ev('merge', 'skipped')
+
+    const dir = this.deps.integrateDir(teamId)
+    try {
+      await fsp.mkdir(dir, { recursive: true })
+    } catch {
+      return failAt('preflight', 'git_error')
+    }
+    const stamp = `${task.id}-${Math.max(0, Math.floor(this.deps.now()))}`
+    const input = join(dir, `${stamp}.json`)
+    this.inFlight.add(input)
+    let verifyNote: VerifyNote | undefined
+    let verifyTail: string | undefined
+    try {
+      // 2 + 3. temp and verify: a detached tree at the tip, only for a verify.
+      if (o.verify) {
+        const res = await this.verifyAtTip(teamId, root, task, tip, stamp, o.verify, holder, ev, halted)
+        if (!res.ok) return failAt(res.step, res.error, { ...(res.tail ? { tail: res.tail } : {}), ...(res.verifyNote ? { verifyNote: res.verifyNote } : {}) })
+        verifyNote = res.verifyNote
+        verifyTail = res.tail
+      } else {
+        ev('temp', 'skipped')
+        ev('verify', 'skipped')
+      }
+
+      // 4. push
+      if (halted()) return failAt('push', 'interrupted', verifyNote ? { verifyNote } : {})
+      ev('push', 'running')
+      const helper = this.deps.gh?.credentialHelper() ?? null
+      // gh's login is the only credential git asks for github.com (no other helper may pop a window at night).
+      const cred = helper ? ['-c', 'credential.helper=', '-c', `credential.https://github.com.helper=${helper}`] : []
+      try {
+        await this.git(teamId, [...cred, 'push', '--no-verify', '--porcelain', PR_PUSH_REMOTE, `${tip}:refs/heads/${check.branch}`], root, PR_PUSH_TIMEOUT_MS)
+      } catch (e) {
+        const said = `${stderrOf(e)}\n${(e as { stdout?: unknown } | null)?.stdout ?? ''}`
+        if (/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(said)) return failAt('push', 'push_rejected', { tail: gitTail(e) })
+        return failAt('push', 'push_failed', { tail: gitTail(e) })
+      }
+      ev('push', 'ok')
+
+      // 5. the pull request
+      ev('pr', 'running')
+      const text = task.prText as NonNullable<TeamTask['prText']>
+      const upOwner = repo.pr.upstream.split('/')[0].toLowerCase()
+      const body: Record<string, unknown> = { title: text.title, body: text.body, head: check.landing.head, base: wt.baseBranch, draft: repo.pr.draft }
+      // Only a pull request from another repo (the fork) takes maintainer edits.
+      if (check.owner.toLowerCase() !== upOwner) body.maintainer_can_modify = true
+      try {
+        await fsp.writeFile(input, JSON.stringify(body), { encoding: 'utf8' })
+      } catch {
+        return failAt('pr', 'git_error')
+      }
+      const gh = this.deps.gh as GhApi
+      const made = await gh.createPr(repo.pr.upstream, input, root)
+      let pr = made.ok ? made.pr : null
+      if (!made.ok && made.exists) pr = await gh.findPr(repo.pr.upstream, check.landing.head, root)
+      if (!pr) return failAt('pr', 'pr_failed', made.ok ? {} : { tail: made.tail })
+      ev('pr', 'ok', { prUrl: pr.url, mergeSha: tip, landing: 'pr' })
+      ev('land', 'skipped')
+      return {
+        ok: true, mergeSha: tip, base: wt.baseBranch, landed: 'pr',
+        pr: { url: pr.url, number: pr.number, repo: repo.pr.upstream, head: check.landing.head, base: wt.baseBranch, draft: pr.draft },
+        ...(verifyTail ? { verifyTail } : {}), ...(verifyNote ? { verifyNote } : {}),
+      }
+    } finally {
+      // 6. cleanup, always.
+      ev('cleanup', 'running')
+      await fsp.rm(input, { force: true }).catch(() => undefined)
+      this.inFlight.delete(input)
+      await this.pruneVerifyLogs(teamId)
+      ev('cleanup', 'ok')
+    }
+  }
+
+  /** App 2.16.0: the verify of a pull request landing, in a detached temp tree at the tip (the temp and verify steps). */
+  private async verifyAtTip(
+    teamId: string,
+    root: string,
+    task: TeamTask,
+    tip: string,
+    stamp: string,
+    verify: { command: string; timeoutMs: number },
+    holder: string,
+    ev: (step: IntegrateStep, state: IntegrateStepState, extra?: Partial<IntegrateProgressEvt>) => void,
+    halted: () => boolean,
+  ): Promise<{ ok: true; tail?: string; verifyNote?: VerifyNote } | { ok: false; step: IntegrateStep; error: IntegrateError; tail?: string; verifyNote?: VerifyNote }> {
+    ev('temp', 'running')
+    const tmp = join(this.deps.integrateDir(teamId), stamp)
+    const tmpKey = this.deps.locks.key(tmp)
+    this.inFlight.add(tmp)
+    this.deps.locks.acquire(tmpKey, holder)
+    let created = false
+    let junctions: string[] = []
+    try {
+      try {
+        await this.git(teamId, ['worktree', 'add', '--detach', tmp, tip], root, INTEGRATE_GIT_TIMEOUT_MS)
+        created = true
+      } catch (e) {
+        created = await fsp.lstat(tmp).then(() => true, () => false)
+        return { ok: false, step: 'temp', error: gitErrorCode(e) === 'timeout' ? 'timeout' : 'git_error', tail: gitTail(e) }
+      }
+      if (!verifyInstalls(verify.command)) junctions = await this.deps.linkNodeModules(root, tmp).catch(() => [])
+      ev('temp', 'ok')
+      if (halted()) return { ok: false, step: 'verify', error: 'interrupted' }
+      ev('verify', 'running')
+      const logName = `${stamp}.log`
+      this.writing.add(logName)
+      let res: VerifyResult
+      try {
+        res = await this.deps.runVerify(verify.command, tmp, verify.timeoutMs, join(this.deps.verifyLogDir(teamId), logName), (t) => ev('verify', 'running', { logTail: t }))
+      } catch {
+        res = { ok: false, timedOut: false, tail: '' }
+      } finally {
+        this.writing.delete(logName)
+      }
+      if (halted()) return { ok: false, step: 'verify', error: 'interrupted', tail: res.tail, ...(res.note ? { verifyNote: res.note } : {}) }
+      if (!res.ok) return { ok: false, step: 'verify', error: res.timedOut ? 'verify_timeout' : 'verify_failed', tail: res.tail, ...(res.note ? { verifyNote: res.note } : {}) }
+      ev('verify', 'ok', { ...(res.tail ? { logTail: res.tail } : {}), ...(res.note ? { verifyNote: res.note } : {}) })
+      this.deps.log?.(`integrate ${teamId} ${task.id} verify ok at the tip`)
+      return { ok: true, ...(res.tail ? { tail: res.tail } : {}), ...(res.note ? { verifyNote: res.note } : {}) }
+    } finally {
+      if (created) await this.removeTemp(teamId, root, tmp, junctions)
+      this.deps.locks.release(tmpKey, holder)
+      this.inFlight.delete(tmp)
     }
   }
 

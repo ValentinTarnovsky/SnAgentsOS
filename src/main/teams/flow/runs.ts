@@ -91,7 +91,7 @@ function replaceTask(tasks: readonly TeamTask[], t: TeamTask): TeamTask[] {
 }
 
 /** A mode that is bound to a task phase (I3). */
-const MODE_PHASE: Readonly<Partial<Record<Run['mode'], TeamTask['phase']>>> = { plan: 'planning', exec: 'executing', qa: 'qa' }
+const MODE_PHASE: Readonly<Partial<Record<Run['mode'], TeamTask['phase']>>> = { plan: 'planning', exec: 'executing', qa: 'qa', pr: 'prText' }
 
 /** The effects every terminal transition asks for (the terminal copy goes to the runs ring). */
 function endEffects(run: Run, dispatch: boolean): TeamEffect[] {

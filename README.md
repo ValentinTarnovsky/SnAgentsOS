@@ -24,7 +24,7 @@ Run Claude Code, Codex and plain shells side by side in a tiling mosaic, see at 
 
 <p align="center"><sub>One workspace, four consoles: a Claude Code agent writing a rate limiter, another one that finished the tests, Codex reviewing the billing code and a PowerShell running the suite.</sub></p>
 
-> **Status:** `v2.15.0`, stable. Upgrading from a 1.x version? Your data moves over by itself, see [Upgrading from 1.x](#upgrading-from-1x). Built in public as a VibeCoding showcase, open source under MIT.
+> **Status:** `v2.16.0`, stable. Upgrading from a 1.x version? Your data moves over by itself, see [Upgrading from 1.x](#upgrading-from-1x). Built in public as a VibeCoding showcase, open source under MIT.
 
 ## Why SnAgentsOS
 
@@ -113,7 +113,7 @@ Share a console or a whole workspace with another SnAgentsOS over Tailscale or y
 
 ### Teams (Labs)
 
-Off by default. Agents with roles (Lead, Dev, QA, Research) work on one repo from a task board, without a terminal. Plans, final OKs and new roles wait for your approval, or the **Autopilot** settles what it can. Each task gets QA rounds and its own git worktree, and **Integrate** lands it as a merge commit you start on the PC. Routines bring a daily summary, **Take control** opens any agent in a real console, and the board, the approvals and the Lead chat are on the phone too.
+Off by default. Agents with roles (Lead, Dev, QA, Research) work on one repo from a task board, without a terminal. Plans, final OKs and new roles wait for your approval, or the **Autopilot** settles what it can. Each task gets QA rounds and its own git worktree, and **Integrate** lands it as a merge commit you start on the PC, or, for a repo you contribute to through your fork, opens the pull request on GitHub with a description a writer role drafts. Routines bring a daily summary, **Take control** opens any agent in a real console, and the board, the approvals and the Lead chat are on the phone too.
 
 ### Make it yours
 

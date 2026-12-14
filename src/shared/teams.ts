@@ -206,12 +206,14 @@ export const ROLE_KINDS: readonly RoleKind[] = ['lead', 'dev', 'qa', 'research',
 export type PermissionProfile = 'total' | 'readonly' | 'custom'
 export const PERMISSION_PROFILES: readonly PermissionProfile[] = ['total', 'readonly', 'custom']
 export type TaskState = 'todo' | 'doing' | 'review' | 'done' | 'blocked' | 'cancelled'
-export type TaskPhase = 'none' | 'planning' | 'planApproval' | 'executing' | 'qa' | 'userOk' | 'integrating'
+/** `prText` (app 2.16.0): a task of a repo that lands as a pull request waits on its PR writer after QA approved it. */
+export type TaskPhase = 'none' | 'planning' | 'planApproval' | 'executing' | 'qa' | 'prText' | 'userOk' | 'integrating'
 export type TaskPriority = 'urgent' | 'high' | 'normal' | 'low'
 export const TASK_PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'normal', 'low']
 export const PRIORITY_RANK: Readonly<Record<TaskPriority, 0 | 1 | 2 | 3>> = { urgent: 0, high: 1, normal: 2, low: 3 }
 export type Isolation = 'worktree' | 'main'
-export type RunMode = 'plan' | 'exec' | 'qa' | 'lead' | 'free'
+/** `pr` (app 2.16.0): the PR writer's run of a task in prText; it ends with `team pr`. */
+export type RunMode = 'plan' | 'exec' | 'qa' | 'pr' | 'lead' | 'free'
 export type RunState = 'queued' | 'starting' | 'running' | 'stopping' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'takenOver'
 export const RUN_ACTIVE: readonly RunState[] = ['queued', 'starting', 'running', 'stopping']
 
@@ -222,17 +224,18 @@ export function isActiveRun(s: RunState): boolean {
 export type RunOutcome = 'concluded' | 'progress' | 'planOnly' | 'empty' | 'failed'
 export type StopReason = 'user' | 'takeover' | 'timeout' | 'concluded' | 'labsOff' | 'cliOff' | 'deleted' | 'taskMoved' | 'sessionConflict' | 'shutdown' | 'paused'
 export type InterruptCause = 'shutdown' | 'crash' | 'labsOff' | 'cliOff' | 'sessionConflict'
-export type TerminalTool = 'ask' | 'needs' | 'plan' | 'review' | 'verdict' | 'done' | 'approvePlan' | 'hire'
+export type TerminalTool = 'ask' | 'needs' | 'plan' | 'review' | 'verdict' | 'done' | 'approvePlan' | 'hire' | 'pr'
 export type WakeReason =
   | 'assigned' | 'comment' | 'planApproved' | 'planRejected' | 'review' | 'changes' | 'finalRejected' | 'rebase'
   | 'answer' | 'grant' | 'unblocked' | 'continuation' | 'retry' | 'interrupted' | 'context' | 'routine'
   | 'userMessage' | 'kickoff' | 'triage' | 'leadApproval' | 'manual'
+  | 'prText'
 export type TaskField = 'title' | 'body' | 'priority' | 'assignee' | 'state' | 'blockedBy' | 'isolation' | 'repoId' | 'needsPlan'
 export const TASK_FIELDS: readonly TaskField[] = ['title', 'body', 'priority', 'assignee', 'state', 'blockedBy', 'isolation', 'repoId', 'needsPlan']
 export type BoardColumn = 'todo' | 'doing' | 'review' | 'done' | 'blocked'
 export const BOARD_COLUMNS: readonly BoardColumn[] = ['todo', 'doing', 'review', 'done', 'blocked']
 
-/** Plan 3.8 table: todo; doing (planning, planApproval, executing); review (qa, userOk, integrating); done; blocked; cancelled -> null. */
+/** Plan 3.8 table: todo; doing (planning, planApproval, executing); review (qa, prText, userOk, integrating); done; blocked; cancelled -> null. */
 export function columnOf(t: { state: TaskState; phase: TaskPhase }): BoardColumn | null {
   switch (t.state) {
     case 'cancelled':
@@ -243,7 +246,7 @@ export function columnOf(t: { state: TaskState; phase: TaskPhase }): BoardColumn
       return t.state
     default:
       if (t.phase === 'planning' || t.phase === 'planApproval' || t.phase === 'executing') return 'doing'
-      if (t.phase === 'qa' || t.phase === 'userOk' || t.phase === 'integrating') return 'review'
+      if (t.phase === 'qa' || t.phase === 'prText' || t.phase === 'userOk' || t.phase === 'integrating') return 'review'
       return t.state
   }
 }
@@ -272,6 +275,7 @@ export type DefErrorCode =
   | 'missing_team' | 'frontmatter' | 'unknown_key' | 'duplicate_key' | 'bad_value' | 'required' | 'too_large'
   | 'too_many' | 'bad_name' | 'reserved_name' | 'no_lead' | 'two_leads' | 'lead_count' | 'cron' | 'cron_interval'
   | 'routine_role' | 'repo' | 'tool_pattern' | 'bad_model' | 'bad_effort' | 'link' | 'io'
+  | 'pr_writer'   // app 2.16.0: prWriter names no role, or the lead
 /** An `error` makes the definition invalid (no trust, no write, no run); a `warning` is only shown and never blocks. */
 export type DefSeverity = 'error' | 'warning'
 /**
@@ -280,9 +284,21 @@ export type DefSeverity = 'error' | 'warning'
  * Every issue main returns carries its severity (warnings travel in the same lists as errors).
  */
 export interface DefError { file: string; line: number; key?: string; code: DefErrorCode; detail?: string; severity: DefSeverity }
-export interface ExtraRepo { id: string; path: string; baseBranch?: string; verify?: string }   // path: text as written (syntax only)
+/**
+ * path: text as written (syntax only). `pr` (app 2.16.0): the upstream GitHub repo (`Owner/Name`) a task of this repo
+ * lands in as a pull request opened from the clone's `origin` (the user's fork) instead of a local merge; `prDraft`
+ * opens it as a draft.
+ */
+export interface ExtraRepo { id: string; path: string; baseBranch?: string; verify?: string; pr?: string; prDraft?: boolean }
 /** A repo after main resolved it (decision 62, TeamService.repoOf): the only shape git, worktree and lock code accepts. */
-export interface ResolvedRepo { repoId: string; repoRoot: string /* git main root, canonical */; baseBranch: string; verify?: string }
+export interface ResolvedRepo { repoId: string; repoRoot: string /* git main root, canonical */; baseBranch: string; verify?: string; pr?: RepoPr }
+/** App 2.16.0: how a repo lands as a pull request (ExtraRepo.pr and prDraft, resolved). */
+export interface RepoPr { upstream: string /* Owner/Name */; draft: boolean }
+/** A GitHub `Owner/Name` (owner: letters, digits and single hyphens, <= 39; name: letters, digits, `.`, `_`, `-`, <= 100, never `.` or `..`). */
+export const GITHUB_REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/
+/** The remote of a pr repo's clone a pull request is pushed to (the user's fork) and the one its base is fetched from. */
+export const PR_PUSH_REMOTE = 'origin'
+export const PR_BASE_REMOTE = 'upstream'
 export interface RoutineDef { id: string; cron: string; action: 'wake' | 'task'; role: string; title?: string; prompt: string; enabled: boolean }
 export interface RoleDefinition {
   id: string; name: string; kind: RoleKind; provider: AgentProvider
@@ -299,7 +315,11 @@ export interface TeamDefinition {
   maxRunMinutes: number                            // 5..120, default 45
   maxConcurrent: number                            // 1..3, default 2
   leadApprovesSmallPlans: boolean                  // default true
-  extraRepos: ExtraRepo[]                          // <= 4
+  extraRepos: ExtraRepo[]                          // <= 8 (app 2.16.0; 4 before)
+  /** App 2.16.0: the role whose agent writes a pull request's title and body (`team pr`); required when a repo has `pr`. */
+  prWriter?: string
+  /** App 2.16.0: false runs every Claude agent with Claude Code's commit and PR attribution turned off; absent = on. */
+  aiAttribution?: false
   routines: RoutineDef[]                           // <= 16
   roles: RoleDefinition[]                          // <= 12, exactly one kind 'lead'
 }
@@ -354,6 +374,7 @@ export interface AgentState {
 export type CardReason =
   | 'noProgress' | 'qaRounds' | 'qaNoVerdict' | 'interrupted' | 'failure' | 'timeout' | 'stalled' | 'depCancelled'
   | 'unblockLimit' | 'cwdMissing' | 'sessionConflict' | 'auth' | 'billing' | 'stateReset' | 'spawnFailed' | 'cliOff' | 'orphan'
+  | 'prNoText'
 export type BlockedReason =
   | { kind: 'deps' }
   | { kind: 'user'; text?: string; by?: 'lead' }   // by 'lead': the Lead's `team task update --state blocked` (T19); absent: the user's move (T18)
@@ -371,11 +392,21 @@ export interface TaskPlan { rev: number; text: string; status: 'pending' | 'appr
 export interface TaskGrant { roleId: string; tool: string; at: number; approvalId: string }
 /** B5: the diff stat a QA run of the task read (RunStarter, `git diff --numstat` of what QA reviews); the final OK shows it. */
 export interface TaskDiffStat { files: number; insertions: number; deletions: number; top: Array<{ path: string; add: number; del: number }>; at: number }
-export type IntegrateStep = 'preflight' | 'temp' | 'merge' | 'verify' | 'land' | 'cleanup'
+/** `push` and `pr` (app 2.16.0): the steps of a task that lands as a pull request, in place of merge and land. */
+export type IntegrateStep = 'preflight' | 'temp' | 'merge' | 'verify' | 'push' | 'pr' | 'land' | 'cleanup'
 export type IntegrateError =
   | 'missing_worktree' | 'dirty_worktree' | 'in_progress' | 'wrong_branch' | 'busy' | 'merge_conflict' | 'no_identity'
   | 'verify_failed' | 'verify_timeout' | 'base_moved' | 'base_dirty' | 'base_busy' | 'base_checked_out_elsewhere'
   | 'git_error' | 'timeout' | 'interrupted'
+  // app 2.16.0, a task that lands as a pull request:
+  | 'pr_text_missing'   // no `team pr` text on the task
+  | 'ai_trailer'        // a commit or the PR text carries an AI attribution line
+  | 'merge_commits'     // the branch holds a merge commit since its base
+  | 'not_own_fork'      // the clone's origin is not a GitHub repo of the logged-in gh user
+  | 'no_gh'             // gh is missing or not logged in
+  | 'push_rejected'     // the fork already has that branch with other commits
+  | 'push_failed'       // the push failed (network, credentials)
+  | 'pr_failed'         // GitHub refused the pull request
 /**
  * A failed one (B6 review, second round) also keeps `step` (where it failed), `verifyNote` (what the verify runner
  * itself had to do on this attempt, also when it failed at a later step) and `landing` (a failure at step land whose
@@ -397,7 +428,7 @@ export interface TeamTask {
   blockedBy: string[]; parentId?: string
   createdBy: Actor; createdAt: number; updatedAt: number; stateSince: number
   plan?: TaskPlan
-  review: { round: number; max: number; lastVerdict?: 'approve' | 'changes'; qaAgentId?: string }
+  review: { round: number; max: number; lastVerdict?: 'approve' | 'changes'; qaAgentId?: string; prAgentId?: string /* app 2.16.0: the PR writer of prText */ }
   userOwned: TaskField[]
   counters: TaskCounters
   cooldownUntil?: number
@@ -406,9 +437,26 @@ export interface TeamTask {
   grants?: TaskGrant[]
   diffStat?: TaskDiffStat                          // B5: the last QA diff stat (absent until a QA run read one)
   integrate?: IntegrateStatus
-  integrated?: { mergeSha: string; base: string; at: number; landed: 'ffOnly' | 'updateRef' | 'alreadyMerged' }
+  integrated?: { mergeSha: string; base: string; at: number; landed: 'ffOnly' | 'updateRef' | 'alreadyMerged' | 'pr' }
   triagedAt?: number
+  /** App 2.16.0: the pull request text the PR writer gave (`team pr`); the PR opens with it. */
+  prText?: TaskPrText
+  /** App 2.16.0: the pull request Integrar opened (the task is done then). */
+  pr?: TaskPr
 }
+export interface TaskPrText { title: string; body: string; by: string /* agent id */; at: number }
+export interface TaskPr { url: string; number: number; repo: string /* Owner/Name */; head: string /* owner:branch */; base: string; draft: boolean; at: number }
+/**
+ * App 2.16.0: a line an AI tool writes to name itself an author of a commit or a pull request: a `Co-Authored-By:` trailer
+ * that names Claude or an anthropic.com address, or the `Generated with [Claude Code]` footer. Never a sentence that only
+ * says an AI tool helped (the disclosure some projects ask for).
+ */
+export const AI_ATTRIBUTION_RE = /^[^\S\n]*(?:co-authored-by:[^\n]*(?:\bclaude\b|anthropic\.com)|[^\n]*\bgenerated (?:with|by) \[?claude(?: code)?\b)/im
+
+/** A pull request title: one line of at most this many characters. */
+export const PR_TITLE_MAX = 256
+/** A pull request body (GitHub takes 65536 characters). */
+export const PR_BODY_MAX = 32 * 1024
 export type CommentKind = 'comment' | 'review' | 'system' | 'answer'
 /**
  * Keys of main-authored comments (decision 65). Each milestone that writes one adds it here (B1-shared writes the B3..B6

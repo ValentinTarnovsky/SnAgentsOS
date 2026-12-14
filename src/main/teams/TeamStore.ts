@@ -69,18 +69,19 @@ const str = z.string()
 const provider = z.enum(['claude', 'codex'])
 const roleKind = z.enum(['lead', 'dev', 'qa', 'research', 'custom'])
 const profile = z.enum(['total', 'readonly', 'custom'])
-const runMode = z.enum(['plan', 'exec', 'qa', 'lead', 'free'])
+const runMode = z.enum(['plan', 'exec', 'qa', 'pr', 'lead', 'free'])
 const wakeReason = z.enum([
   'assigned', 'comment', 'planApproved', 'planRejected', 'review', 'changes', 'finalRejected', 'rebase', 'answer', 'grant',
   'unblocked', 'continuation', 'retry', 'interrupted', 'context', 'routine', 'userMessage', 'kickoff', 'triage', 'leadApproval', 'manual',
+  'prText',
 ])
 const cardReason = z.enum([
   'noProgress', 'qaRounds', 'qaNoVerdict', 'interrupted', 'failure', 'timeout', 'stalled', 'depCancelled', 'unblockLimit',
-  'cwdMissing', 'sessionConflict', 'auth', 'billing', 'stateReset', 'spawnFailed', 'cliOff', 'orphan',
+  'cwdMissing', 'sessionConflict', 'auth', 'billing', 'stateReset', 'spawnFailed', 'cliOff', 'orphan', 'prNoText',
 ])
 const cardAction = z.enum(['retry', 'resume', 'toTodo', 'cancelTask', 'stopRun', 'keepWaiting', 'dropBlocker', 'resumeTeam', 'newSession', 'killOrphan', 'dismiss'])
 const taskState = z.enum(['todo', 'doing', 'review', 'done', 'blocked', 'cancelled'])
-const taskPhase = z.enum(['none', 'planning', 'planApproval', 'executing', 'qa', 'userOk', 'integrating'])
+const taskPhase = z.enum(['none', 'planning', 'planApproval', 'executing', 'qa', 'prText', 'userOk', 'integrating'])
 const priority = z.enum(TASK_PRIORITIES as unknown as [TaskPriority, ...TaskPriority[]])
 const taskField = z.enum(TASK_FIELDS as unknown as [TaskField, ...TaskField[]])
 const vars = z.record(z.union([str, num]))
@@ -132,7 +133,7 @@ const task = z.object({
   blockedBy: z.array(str), parentId: str.optional(),
   createdBy: actor, createdAt: num, updatedAt: num, stateSince: num,
   plan: z.object({ rev: int, text: str, status: z.enum(['pending', 'approved', 'rejected']), small: z.boolean(), at: num, approvalId: str.optional(), decidedBy: actor.optional() }).passthrough().optional(),
-  review: z.object({ round: int, max: int, lastVerdict: z.enum(['approve', 'changes']).optional(), qaAgentId: str.optional() }).passthrough(),
+  review: z.object({ round: int, max: int, lastVerdict: z.enum(['approve', 'changes']).optional(), qaAgentId: str.optional(), prAgentId: str.optional() }).passthrough(),
   userOwned: z.array(taskField),
   counters: z.object({ noProgress: int, continuations: int, retries: int, interrupts: int, unblockWakes: int, unblockWindowStart: num }).passthrough(),
   cooldownUntil: num.optional(),
@@ -142,7 +143,7 @@ const task = z.object({
   diffStat: z.object({ files: int, insertions: int, deletions: int, top: z.array(z.object({ path: str, add: int, del: int })), at: num }).optional(),
   integrate: z.object({
     state: z.enum(['idle', 'running', 'failed']), attempt: int,
-    step: z.enum(['preflight', 'temp', 'merge', 'verify', 'land', 'cleanup']).optional(),
+    step: z.enum(['preflight', 'temp', 'merge', 'verify', 'push', 'pr', 'land', 'cleanup']).optional(),
     error: str.optional(), files: z.array(str).optional(), tail: str.optional(),
     // B6 review, second round: the verify runner's note and the land mode of a failed attempt. Only words for the
     // dialog: a value this build does not know (a newer build's) drops the field, never the task.
@@ -150,8 +151,11 @@ const task = z.object({
     landing: z.enum(['ffOnly', 'updateRef']).optional().catch(undefined),
     at: num,
   }).passthrough().optional(),
-  integrated: z.object({ mergeSha: str, base: str, at: num, landed: z.enum(['ffOnly', 'updateRef', 'alreadyMerged']) }).optional(),
+  integrated: z.object({ mergeSha: str, base: str, at: num, landed: z.enum(['ffOnly', 'updateRef', 'alreadyMerged', 'pr']) }).optional(),
   triagedAt: num.optional(),
+  // App 2.16.0: the PR writer's text and the pull request Integrar opened.
+  prText: z.object({ title: str, body: str, by: str, at: num }).passthrough().optional(),
+  pr: z.object({ url: str, number: int, repo: str, head: str, base: str, draft: z.boolean(), at: num }).passthrough().optional(),
 }).passthrough()
 const comment = z.object({
   id: str, target: str, author: actor, kind: z.enum(['comment', 'review', 'system', 'answer']), at: num, text: str,
@@ -205,7 +209,7 @@ const run = z.object({
   context: z.object({ pct: num, used: num, window: num, exact: z.boolean() }).passthrough().optional(),
   digest: z.object({ tools: num, families: z.record(num), files: z.array(str) }).passthrough().optional(),
   summary: str.optional(),
-  concludedBy: z.object({ tool: z.enum(['ask', 'needs', 'plan', 'review', 'verdict', 'done', 'approvePlan', 'hire']), at: num }).optional(),
+  concludedBy: z.object({ tool: z.enum(['ask', 'needs', 'plan', 'review', 'verdict', 'done', 'approvePlan', 'hire', 'pr']), at: num }).optional(),
   delivered: z.object({ comments: z.array(str), cards: z.array(str), approvals: z.array(str) }).optional(),
   denials: z.array(z.object({ tool: str, count: int })).optional(),
   logBytes: int.optional(), logTruncated: z.literal(true).optional(), silenceAckedAt: num.optional(),

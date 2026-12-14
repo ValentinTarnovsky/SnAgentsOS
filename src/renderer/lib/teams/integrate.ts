@@ -26,6 +26,9 @@ import { loadNeeds } from './needs'
 import { visibleLine, visibleName } from './issues'
 
 export const INTEGRATE_STEPS: readonly IntegrateStep[] = ['preflight', 'temp', 'merge', 'verify', 'land', 'cleanup']
+/** App 2.16.0: the steps of a task whose repo lands as a pull request (nothing merges, nothing lands in a checkout). */
+export const INTEGRATE_PR_STEPS: readonly IntegrateStep[] = ['preflight', 'temp', 'verify', 'push', 'pr', 'cleanup']
+const ALL_STEPS: readonly IntegrateStep[] = ['preflight', 'temp', 'merge', 'verify', 'push', 'pr', 'land', 'cleanup']
 
 /** Each IntegrateError in words: what happened and what to do. A Record, so a new code fails typecheck until worded. */
 export const INTEGRATE_ERROR_KEY: Record<IntegrateError, MessageKey> = {
@@ -45,6 +48,14 @@ export const INTEGRATE_ERROR_KEY: Record<IntegrateError, MessageKey> = {
   git_error: 'teams.integrate.err.git_error',
   timeout: 'teams.integrate.err.timeout',
   interrupted: 'teams.integrate.err.interrupted',
+  pr_text_missing: 'teams.integrate.err.pr_text_missing',
+  ai_trailer: 'teams.integrate.err.ai_trailer',
+  merge_commits: 'teams.integrate.err.merge_commits',
+  not_own_fork: 'teams.integrate.err.not_own_fork',
+  no_gh: 'teams.integrate.err.no_gh',
+  push_rejected: 'teams.integrate.err.push_rejected',
+  push_failed: 'teams.integrate.err.push_failed',
+  pr_failed: 'teams.integrate.err.pr_failed',
 }
 
 export function isIntegrateError(code: unknown): code is IntegrateError {
@@ -89,7 +100,7 @@ export function isVerifyNote(code: unknown): code is VerifyNote {
 }
 
 export function isStep(step: unknown): step is IntegrateStep {
-  return typeof step === 'string' && (INTEGRATE_STEPS as readonly string[]).includes(step)
+  return typeof step === 'string' && (ALL_STEPS as readonly string[]).includes(step)
 }
 
 /**
@@ -110,6 +121,9 @@ export function integrateActions(error: IntegrateError): IntegrateAction[] {
     case 'dirty_worktree':
     case 'in_progress':
     case 'wrong_branch':
+    // App 2.16.0: a commit to reword or a merge to rebase away, by hand in the task worktree.
+    case 'ai_trailer':
+    case 'merge_commits':
       return ['console', 'retry']
     default:
       return ['retry']
@@ -122,7 +136,8 @@ export type IntegratePhase = 'loading' | 'preview' | 'starting' | 'running' | 'd
  * timeout apart); `verifyNote`: the verify runner's own.
  */
 export type IntegrateResult =
-  | { ok: true; mergeSha?: string; landing?: 'ffOnly' | 'updateRef' | 'alreadyMerged' }
+  /** `prUrl` (app 2.16.0, landing `pr`): the pull request it opened. */
+  | { ok: true; mergeSha?: string; landing?: 'ffOnly' | 'updateRef' | 'alreadyMerged' | 'pr'; prUrl?: string }
   | { ok: false; error: IntegrateError; step?: IntegrateStep; landing?: FailedLanding; files?: string[]; tail?: string; verifyNote?: VerifyNote }
 export type IntegrateBusy = 'start' | 'verify' | 'rebase' | 'remove'
 
@@ -486,7 +501,7 @@ function applyProgress(e: IntegrateProgressEvt): void {
     next.result = { ok: false, error, step: e.step, ...(landing ? { landing } : {}), ...(Array.isArray(e.files) && e.files.length ? { files: [...e.files] } : {}), ...(tail ? { tail } : {}), ...(verifyNote ? { verifyNote } : {}) }
   } else if (e.landing) {
     // Only the landing is a success (the merge step names its commit too, before the verification ran).
-    if (!prev || prev.ok) next.result = { ok: true, landing: e.landing, ...(e.mergeSha ? { mergeSha: e.mergeSha } : {}) }
+    if (!prev || prev.ok) next.result = { ok: true, landing: e.landing, ...(e.mergeSha ? { mergeSha: e.mergeSha } : {}), ...(typeof e.prUrl === 'string' && /^https:\/\/github\.com\//.test(e.prUrl) ? { prUrl: e.prUrl } : {}) }
   }
   // The end: the cleanup settled (it runs once a temporary copy may exist, and never fails the result), a failed
   // preflight (nothing was created, so main sends no cleanup after it; the task event that would settle it never
@@ -524,7 +539,8 @@ function settleFromDetail(d: TaskDetail | undefined): void {
   if (s.integrationId) finished.add(s.integrationId)
   if (d.integratedInfo && d.integratedInfo.at !== baseline.integratedAt) {
     const prev = s.result?.ok ? s.result : undefined
-    useIntegrateStore.setState({ phase: 'done', busy: null, result: { ok: true, mergeSha: prev?.mergeSha ?? d.integratedInfo.mergeSha, landing: prev?.landing ?? d.integratedInfo.landed } })
+    const prUrl = prev?.prUrl ?? d.prInfo?.url
+    useIntegrateStore.setState({ phase: 'done', busy: null, result: { ok: true, mergeSha: prev?.mergeSha ?? d.integratedInfo.mergeSha, landing: prev?.landing ?? d.integratedInfo.landed, ...(prUrl ? { prUrl } : {}) } })
     return
   }
   if (failed) useIntegrateStore.setState({ phase: 'done', busy: null, result: s.result && !s.result.ok ? withStored(s.result, failed) : failed })

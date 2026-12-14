@@ -20,7 +20,7 @@ import { TaskFields, FIELD_CLS, TITLE_BAD_RE } from './TaskFields'
 import { TaskActivity } from './TaskActivity'
 import { BODY_BAD_RE, TaskComments, useLinkConfirm } from './TaskComments'
 import { TaskPlanSection } from './TaskPlanSection'
-import { TaskWorktreeSection } from './TaskWorktreeSection'
+import { TaskPrSection, TaskWorktreeSection } from './TaskWorktreeSection'
 
 const NO_AGENTS: readonly AgentView[] = []
 const SECTION = 'text-[11px] font-semibold uppercase tracking-wide text-text-secondary'
@@ -422,6 +422,7 @@ function TaskBody({ teamId, view, entry, detail, agents, byId }: { teamId: strin
       {/* B5: the plan and its decision while it waits; B6: the task worktree, Integrar... and deleting it once done. */}
       <TaskPlanSection teamId={teamId} detail={detail} />
       <TaskWorktreeSection teamId={teamId} detail={detail} />
+      <TaskPrSection detail={detail} agentName={(id) => (byId[id] ? agentLabel(byId[id]) : id)} />
 
       {(detail.reviewInfo.round > 0 || detail.reviewInfo.lastVerdict) && (
         <Section name="review" title={t('teams.task.section.review')}>

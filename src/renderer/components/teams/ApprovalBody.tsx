@@ -257,6 +257,17 @@ export function ApprovalBody({ teamId, approval, view, fromQa }: { teamId: strin
               {t('teams.approval.noSummary')}
             </p>
           )}
+          {/* App 2.16.0: the pull request this OK opens at Integrar, as its writer worded it. */}
+          {p.pr && (
+            <div data-approval-pr className="flex min-w-0 flex-col gap-1">
+              <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] font-medium text-text-secondary">
+                <span className="min-w-0 break-words">{t('teams.approval.prSection', { upstream: visibleName(p.pr.upstream) })}</span>
+                {p.pr.draft && <span className={cn(CHIP, CHIP_NEUTRAL)}>{t('teams.approval.prDraft')}</span>}
+              </p>
+              <p data-approval-pr-title className="min-w-0 break-words text-xs font-medium text-text-primary">{visibleName(p.pr.title)}</p>
+              <PlanText text={p.pr.body} name={`${approval.id}-pr`} />
+            </div>
+          )}
           {p.stat && (
             <div data-approval-stat className="min-w-0 text-[11px] text-text-secondary">
               <p className="tabular-nums">{t('teams.approval.stat', { files: p.stat.files, add: p.stat.insertions, del: p.stat.deletions })}</p>

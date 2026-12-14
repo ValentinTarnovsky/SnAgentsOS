@@ -85,7 +85,7 @@ export interface TakeoverOpts {
 }
 
 /** A run mode of the phase its agent runs in (giveBack). */
-const PHASE_MODE: Readonly<Partial<Record<TaskPhase, RunMode>>> = { planning: 'plan', executing: 'exec', qa: 'qa' }
+const PHASE_MODE: Readonly<Partial<Record<TaskPhase, RunMode>>> = { planning: 'plan', executing: 'exec', qa: 'qa', prText: 'pr' }
 
 function fail<R>(error: Extract<FlowResult<R>, { ok: false }>['error'], extra: Omit<Extract<FlowResult<R>, { ok: false }>, 'ok' | 'error'> = {}): FlowResult<R> {
   return { ok: false, error, ...extra }

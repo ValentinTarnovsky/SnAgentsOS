@@ -411,6 +411,7 @@ function argvChecks() {
 
   same(['total', 'readonly', 'custom'].map((p) => G.effectiveProfile(p, 'plan')), ['readonly', 'readonly', 'readonly'], 'a plan run is always readonly')
   same(['exec', 'qa', 'lead', 'free'].map((m) => G.effectiveProfile('total', m)), ['total', 'total', 'total', 'total'], 'other modes keep the role profile')
+  same(['total', 'readonly', 'custom'].map((p) => G.effectiveProfile(p, 'pr')), ['readonly', 'readonly', 'custom'], 'a pr run (app 2.16.0): a total role reads only, a custom one keeps its list')
   check(G.roleWrites('total') && G.roleWrites('custom') && !G.roleWrites('readonly'), 'roleWrites: total and custom')
 
   check(G.claudePathRule('Read', 'C:\\Users\\u\\x.json') === 'Read(//c/Users/u/x.json)', 'claudePathRule: a drive path in its POSIX form')
@@ -558,11 +559,11 @@ function toolsChecks() {
   const K = load('src/shared/teamTools.ts')
   const P = load('src/shared/ctl-protocol.ts')
   const names = K.TEAM_TOOLS.map((t) => t.name)
-  same(names, ['show', 'tasks', 'task.get', 'diff', 'log', 'task.create', 'task.update', 'comment', 'note', 'ask', 'needs', 'plan', 'review', 'verdict', 'done', 'approve', 'hire'], 'the 15 tools of 5.3 and team diff and log (fourth round), in order')
+  same(names, ['show', 'tasks', 'task.get', 'diff', 'log', 'task.create', 'task.update', 'comment', 'note', 'ask', 'needs', 'plan', 'review', 'verdict', 'done', 'approve', 'pr', 'hire'], 'the 15 tools of 5.3, team diff and log (fourth round) and team pr (app 2.16.0), in order')
   check(K.TEAM_TOOLS.every((t) => t.method === `team.${t.name}`) && json(K.TEAM_CTL_METHODS) === json(K.TEAM_TOOLS.map((t) => t.method)), 'method = team.<name>; TEAM_CTL_METHODS follows the table')
   check(K.TEAM_CTL_METHODS.every((m) => P.CTL_METHODS.includes(m)), 'every team method is in CTL_METHODS (the server lets it reach the handler)')
   same(K.TEAM_TOOLS.filter((t) => !t.write).map((t) => t.name), ['show', 'tasks', 'task.get', 'diff', 'log'], 'reads: show, tasks, task get, diff, log')
-  same(K.TEAM_TOOLS.filter((t) => t.terminal).map((t) => [t.name, t.terminal]), [['ask', 'ask'], ['needs', 'needs'], ['plan', 'plan'], ['review', 'review'], ['verdict', 'verdict'], ['done', 'done'], ['approve', 'approvePlan'], ['hire', 'hire']], 'terminals and their TerminalTool')
+  same(K.TEAM_TOOLS.filter((t) => t.terminal).map((t) => [t.name, t.terminal]), [['ask', 'ask'], ['needs', 'needs'], ['plan', 'plan'], ['review', 'review'], ['verdict', 'verdict'], ['done', 'done'], ['approve', 'approvePlan'], ['pr', 'pr'], ['hire', 'hire']], 'terminals and their TerminalTool')
   check(K.TEAM_TOOLS.every((t) => t.usage.startsWith(`snaos team ${t.name.replace('.', ' ')}`) && t.summary.length > 0 && !DASH_RE.test(t.usage + t.summary)), 'every usage is its CLI line; summaries English without dashes')
   check(K.teamTool('team.plan').terminal === 'plan' && K.teamTool('team.nope') === null && K.teamTool('plan') === null, 'teamTool by method')
   check(K.isTeamMethod('team.show') && !K.isTeamMethod('ping') && !K.isTeamMethod('team.') && !K.isTeamMethod('team.task'), 'isTeamMethod')
@@ -583,6 +584,9 @@ function toolsChecks() {
   check(!ok('dev', 'done', 'plan', { isolation: 'worktree', profile: 'readonly' }) && !ok('dev', 'done', 'exec', { isolation: 'worktree', profile: 'total' }) && !ok('dev', 'done', 'exec', { isolation: 'worktree', profile: 'custom' }), 'done: never a writing Dev\'s plan run (readonly for its phase) nor its exec run in a worktree')
   check(!ok('dev', 'review', 'exec', { profile: 'readonly' }) && !ok('custom', 'review', 'exec', { profile: 'readonly' }) && ok('dev', 'review', 'exec', { profile: 'total' }) && ok('custom', 'review', 'exec', { profile: 'custom' }), 'review: never a readonly exec run (nothing committed to review)')
   check(ok('lead', 'approve', 'lead') && ok('lead', 'hire', 'lead') && !ok('dev', 'approve', 'exec') && !ok('lead', 'hire', 'free'), 'approve and hire: the Lead in its runs')
+  // App 2.16.0: team pr is the PR writer's end, only in a pr run, whatever its profile (it writes nothing to the tree).
+  check(['dev', 'qa', 'research', 'custom'].every((k) => ok(k, 'pr', 'pr') && ok(k, 'pr', 'pr', { profile: 'readonly' })), 'pr: any non-Lead role in a pr run, readonly too')
+  check(!ok('lead', 'pr', 'pr') && !['plan', 'exec', 'qa', 'free'].some((m) => ok('dev', 'pr', m) || ok('custom', 'pr', m)), 'pr: never the Lead, never outside a pr run')
 
   const dev = K.teamToolsGuide('dev')
   check(dev === K.teamToolsGuide('dev'), 'teamToolsGuide is deterministic')

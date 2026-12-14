@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { GitBranch, GitMerge, Loader2, Trash2 } from 'lucide-react'
+import { ExternalLink, GitBranch, GitMerge, GitPullRequest, Loader2, Trash2 } from 'lucide-react'
 import type { TaskDetail } from '@shared/team-protocol'
 import { useT } from '@/i18n'
 import { cn } from '@/lib/cn'
@@ -12,6 +12,7 @@ import { SMALL_BTN, SMALL_BTN_QUIET, SMALL_BTN_TEXT } from './RunHeader'
 import { CHIP, CHIP_AMBER, CHIP_NEUTRAL } from './TaskCard'
 import { integrateErrorLine } from './IntegrateDialog'
 import { VerifyNoteLine } from './IntegrateSteps'
+import { PlanText } from './ApprovalBody'
 
 const SECTION = 'text-[11px] font-semibold uppercase tracking-wide text-text-secondary'
 
@@ -43,6 +44,9 @@ export function TaskWorktreeSection({ teamId, detail }: { teamId: string; detail
   const failed = waits && st?.state === 'failed' && isIntegrateError(st.error) ? st.error : undefined
   const canRemove = !!wt && !gone && (detail.state === 'done' || detail.state === 'cancelled')
   const status = integrated ? 'integrated' : running ? 'running' : failed ? 'failed' : waits ? 'ready' : null
+  // App 2.16.0: a task whose repo lands as a pull request (its branch stays once the pull request is open).
+  const isPr = !!detail.prTarget || integrated?.landed === 'pr'
+  const pr = detail.prInfo
 
   const remove = async (): Promise<void> => {
     const fail = await removeTaskWorktree(teamId, detail.id)
@@ -83,11 +87,21 @@ export function TaskWorktreeSection({ teamId, detail }: { teamId: string; detail
           )}
         </div>
       )}
-      {integrated && (
+      {integrated && integrated.landed === 'pr' && pr ? (
+        <div data-worktree-pr={pr.number} className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-text-primary">
+          <span className="min-w-0 break-words">{t('teams.drawer.pr.opened', { number: pr.number, repo: visibleName(pr.repo) })}</span>
+          {/^https:\/\/github\.com\//.test(pr.url) && (
+            <button type="button" data-worktree-pr-link onClick={() => window.snApi.system.openExternal(pr.url)} className={cn(SMALL_BTN, SMALL_BTN_TEXT)}>
+              <ExternalLink size={13} aria-hidden />
+              {t('teams.drawer.pr.openLink')}
+            </button>
+          )}
+        </div>
+      ) : integrated ? (
         <p data-worktree-integrated={integrated.mergeSha} className="break-words text-xs text-text-primary">
           {t('teams.integrate.wt.integratedInto', { base: visibleName(integrated.base), sha: integrated.mergeSha.slice(0, 7) })}
         </p>
-      )}
+      ) : null}
       {!integrated && running && (
         <p className="flex items-center gap-1.5 text-xs text-text-primary">
           <Loader2 size={13} aria-hidden className="shrink-0 animate-spin text-state-working" />
@@ -106,8 +120,8 @@ export function TaskWorktreeSection({ teamId, detail }: { teamId: string; detail
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {waits && (
             <button type="button" data-task-integrate={detail.id} onClick={() => openIntegrate(teamId, detail.id)} className={cn(SMALL_BTN, SMALL_BTN_TEXT)}>
-              <GitMerge size={13} aria-hidden />
-              {t('teams.integrate.open')}
+              {isPr ? <GitPullRequest size={13} aria-hidden /> : <GitMerge size={13} aria-hidden />}
+              {t(isPr ? 'teams.integrate.openPr' : 'teams.integrate.open')}
             </button>
           )}
           {canRemove && (
@@ -121,7 +135,7 @@ export function TaskWorktreeSection({ teamId, detail }: { teamId: string; detail
       <ConfirmDialog
         open={ask}
         title={t('teams.integrate.removeTitle', { id: detail.id })}
-        message={t(integrated ? 'teams.integrate.removeMsg' : 'teams.integrate.removeMsgUnmerged', { branch: visibleName(branch), base: visibleName(base) })}
+        message={t(isPr && pr ? 'teams.integrate.removeMsgPr' : integrated ? 'teams.integrate.removeMsg' : 'teams.integrate.removeMsgUnmerged', { branch: visibleName(branch), base: visibleName(base) })}
         confirmLabel={t('teams.integrate.removeYes')}
         cancelLabel={t('common.cancel')}
         danger
@@ -131,6 +145,31 @@ export function TaskWorktreeSection({ teamId, detail }: { teamId: string; detail
         }}
         onCancel={() => setAsk(false)}
       />
+    </section>
+  )
+}
+
+/**
+ * App 2.16.0, the pull request section of the task drawer: where the task lands as a pull request (a draft or not),
+ * the text its PR writer gave (title and Markdown body, never HTML) and who wrote it. Nothing for a task whose repo
+ * merges as before.
+ */
+export function TaskPrSection({ detail, agentName }: { detail: TaskDetail; agentName: (agentId: string) => string }) {
+  const t = useT()
+  const target = detail.prTarget
+  if (!target) return null
+  const text = detail.prText
+  return (
+    <section data-task-section="pr" className="flex min-w-0 flex-col gap-2 border-t border-border px-4 py-3">
+      <h3 className={SECTION}>{t('teams.drawer.pr.section')}</h3>
+      <p className="break-words text-xs text-text-primary">{t(target.draft ? 'teams.drawer.pr.targetDraft' : 'teams.drawer.pr.target', { upstream: visibleName(target.upstream) })}</p>
+      {text && (
+        <div data-task-pr-text className="flex min-w-0 flex-col gap-1">
+          <p className="min-w-0 break-words text-xs font-medium text-text-primary">{visibleName(text.title)}</p>
+          <PlanText text={text.body} name={`${detail.id}-pr`} />
+          <p className="text-[11px] text-text-secondary">{t('teams.drawer.pr.textBy', { agent: agentName(text.by) })}</p>
+        </div>
+      )}
     </section>
   )
 }

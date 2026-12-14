@@ -93,6 +93,11 @@ function validRepo(ctx: Pick<FlowCtx, 'def'>, repoId: unknown): repoId is string
   return typeof repoId === 'string' && REPO_ID_RE.test(repoId) && (repoId === REPO_MAIN || ctx.def.def.extraRepos.some((r) => r.id === repoId))
 }
 
+/** App 2.16.0: the repo lands as a pull request (its extra repo names `pr`). */
+function prRepo(ctx: Pick<FlowCtx, 'def'>, repoId: string): boolean {
+  return ctx.def.def.extraRepos.some((r) => r.id === repoId && r.pr !== undefined)
+}
+
 /** An assignee: an existing, non-retired agent that is not the Lead (T1). */
 function assigneeError(rt: TeamRuntime, agentId: string): FlowError | null {
   const a = rt.agents.find((x) => x.id === agentId)
@@ -267,6 +272,8 @@ export function createTask(rt: TeamRuntime, actor: Actor, d: TaskDraft & { paren
   const repoId = d.repoId ?? REPO_MAIN
   if (!validRepo(ctx, repoId)) return fail('bad_request')
   if (d.isolation !== undefined && !isIsolation(d.isolation)) return fail('bad_request')
+  // App 2.16.0: a task of a repo that lands as a pull request needs its own branch (worktree isolation).
+  if (d.isolation === 'main' && prRepo(ctx, repoId)) return fail('bad_request', { detail: 'prRepo' })
   if (d.priority !== undefined && !isPriority(d.priority)) return fail('bad_request')
   if (d.needsPlan !== undefined && typeof d.needsPlan !== 'boolean') return fail('bad_request')
   const blockers = checkBlockers(rt, null, d.blockedBy ?? [])
@@ -307,7 +314,7 @@ export function createTask(rt: TeamRuntime, actor: Actor, d: TaskDraft & { paren
 }
 
 /** The run mode of a task phase (I3), for the level a resume sets. */
-const PHASE_MODE: Readonly<Partial<Record<TeamTask['phase'], RunMode>>> = { planning: 'plan', executing: 'exec', qa: 'qa' }
+const PHASE_MODE: Readonly<Partial<Record<TeamTask['phase'], RunMode>>> = { planning: 'plan', executing: 'exec', qa: 'qa', prText: 'pr' }
 
 /** An `orphan` system card (decision 64): about a process that outlived main, never closed with its task. */
 export function isOrphanCard(c: TeamCard): boolean {
@@ -477,6 +484,7 @@ export function updateTask(
     if (!isIsolation(patch.isolation)) return fail('bad_request')
     if (patch.isolation !== task.isolation) {
       if (task.frozen) return fail('bad_request')
+      if (patch.isolation === 'main' && prRepo(ctx, patch.repoId ?? task.repoId)) return fail('bad_request', { detail: 'prRepo' })
       t.isolation = patch.isolation
       touched.push('isolation')
     }
@@ -485,6 +493,7 @@ export function updateTask(
     if (!validRepo(ctx, patch.repoId)) return fail('bad_request')
     if (patch.repoId !== task.repoId) {
       if (task.frozen) return fail('bad_request')
+      if ((patch.isolation ?? task.isolation) === 'main' && prRepo(ctx, patch.repoId)) return fail('bad_request', { detail: 'prRepo' })
       t.repoId = patch.repoId
       touched.push('repoId')
     }
@@ -615,7 +624,7 @@ export function resumeTask(rt: TeamRuntime, _actor: Actor, taskId: string, ctx: 
   let t: TeamTask = { ...task, state: resume.state, phase: resume.phase, stateSince: ctx.now, updatedAt: ctx.now }
   delete t.blocked
   const mode = PHASE_MODE[resume.phase]
-  const agentId = resume.phase === 'qa' ? task.review.qaAgentId : task.assignee
+  const agentId = resume.phase === 'qa' ? task.review.qaAgentId : resume.phase === 'prText' ? task.review.prAgentId : task.assignee
   if (mode && agentId) {
     const next: WakeMark = { agentId, mode, reason: 'retry', since: ctx.now, bypassCooldown: true }
     t.next = next
@@ -645,7 +654,7 @@ export function releaseOwned(rt: TeamRuntime, taskId: string, fields: TaskField[
 /**
  * The recipient of a comment, fixed at write time (4.5): the Lead thread ->
  * the Lead, and only for the user (agent and system comments never wake the
- * Lead, risk 10); a task in qa -> its QA agent, else its assignee; a done or
+ * Lead, risk 10); a task in qa -> its QA agent, in prText its PR writer, else its assignee; a done or
  * cancelled task -> nobody; never the author itself.
  */
 export function recipientOf(rt: TeamRuntime, target: string, author: Actor): string | undefined {
@@ -655,7 +664,7 @@ export function recipientOf(rt: TeamRuntime, target: string, author: Actor): str
   }
   const task = rt.tasks.find((t) => t.id === target)
   if (!task || task.state === 'done' || task.state === 'cancelled') return undefined
-  const r = task.phase === 'qa' ? task.review.qaAgentId : task.assignee
+  const r = task.phase === 'qa' ? task.review.qaAgentId : task.phase === 'prText' ? task.review.prAgentId : task.assignee
   if (!r || (author.kind === 'agent' && author.agentId === r)) return undefined
   return r
 }

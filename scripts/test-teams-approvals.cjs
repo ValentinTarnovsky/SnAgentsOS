@@ -65,7 +65,7 @@ function loadEntry(contents) {
 const M = loadEntry(`
 export * from './src/shared/teams'
 export { defaultDraft, renderTeamFiles, canonicalDefText, parseDefinition, serializeRole } from './src/shared/teamDefinition'
-export { teamArgv, grantPatternOf, isGrantable, isShellEscape, DATA_SECRET_PATHS } from './src/shared/teamArgv'
+export { teamArgv, grantPatternOf, isGrantable, isShellEscape, DATA_SECRET_PATHS, CLAUDE_NO_ATTRIBUTION_SETTINGS } from './src/shared/teamArgv'
 export { parseTeamBlock } from './src/shared/teamTools'
 export { teamNeedsRows, teamNeedsCount } from './src/shared/teamNeeds'
 export { afterRunPolicy, candidatesOf } from './src/shared/teamDispatch'
@@ -1634,8 +1634,110 @@ function randomChecks() {
   check(orphansSeen > 0, 'the random sequences kept an orphan card open past its task end at least once (decision 64)', orphansSeen)
 }
 
+
+// ---- app 2.16.0: a repo that lands as a pull request (prText, team pr, the final OK, Integrar opens it) --------------
+/** The default team plus an extra repo `up` that lands as a pull request on Acme/Up and its PR writer. */
+function prFiles(o = {}) {
+  const files = filesOf({ 'team.md': (t) => t.replace(/^name: (.*)$/m, `name: $1\nrepo.up.path: ../up\nrepo.up.baseBranch: main\nrepo.up.pr: Acme/Up${o.draft ? '\nrepo.up.prDraft: true' : ''}\nprWriter: writer`) })
+  files.push({ rel: 'roles/writer.md', text: '---\nname: Writer\nkind: custom\nprovider: claude\npermission: readonly\ncount: 1\n---\n\nYou write the pull request text.\n' })
+  return o.noQa ? files.filter((f) => f.rel !== 'roles/qa.md') : files
+}
+
+function prChecks() {
+  const w = world({ files: prFiles({ draft: true }) })
+  same(M.createTask(w.rt(), user, { title: 'x', repoId: 'up', isolation: 'main' }, w.ctx()).detail, 'prRepo', 'a task of a pull request repo needs worktree isolation')
+  const t1 = w.create('Fix the tab completion NPE', { assignee: 'dev', needsPlan: false, repoId: 'up' })
+  const ex = w.go('dev', t1, 'exec')
+  same(w.tool(ex, 'team.pr', { title: 'x', text: 'y' }).error, 'forbidden', 'team pr from an exec run: forbidden by mode')
+  w.commit(w.tool(ex, 'team.review', { text: 'Done' }), 'review of a pr task')
+  w.finish(ex)
+  const qa = w.go(w.task(t1).review.qaAgentId, t1, 'qa', { reason: 'review' })
+  w.tick()
+  w.commit(w.tool(qa, 'team.verdict', { verdict: 'approve', text: 'Tested: the NPE is gone' }), 'QA approves a pr task')
+  let t = w.task(t1)
+  check(t.state === 'review' && t.phase === 'prText' && t.review.prAgentId === 'writer' && t.review.lastVerdict === 'approve' && t.next.agentId === 'writer' && t.next.mode === 'pr' && t.next.reason === 'prText', 'QA approve -> review/prText for the PR writer with a prText wake', t)
+  check(!w.rt().approvals.some((a) => a.kind === 'final' && a.taskId === t1 && a.state === 'pending'), 'no final OK yet: the text comes first')
+  const verdict = w.rt().comments[t1].at(-1)
+  check(verdict.kind === 'review' && verdict.forAgent === 'writer', 'the approving verdict goes to the writer')
+  check(M.modeFits(t, 'pr') && !M.modeFits(t, 'qa') && !M.modeFits(t, 'exec'), 'only a pr run fits prText')
+  w.finish(qa)
+  check(M.candidatesOf({ ...w.rt(), goalSeenHash: w.def.goalHash }, w.def.def, w.def.goalHash, { now: w.clock.now, manual: [] }).some((q) => q.agentId === 'writer' && q.mode === 'pr' && q.taskId === t1), 'once the QA run ended, dispatch offers the writer its pr run')
+  const pr = w.go('writer', t1, 'pr', { reason: 'prText' })
+  check(w.run(pr).profile === 'readonly' && w.run(pr).cwd === w.task(t1).worktree.path, 'the writer runs read only in the task worktree')
+  same(w.tool(pr, 'team.pr', { text: 'body' }).error, 'bad_request', 'team pr needs a title')
+  same(w.tool(pr, 'team.pr', { title: 'Fix', text: '   ' }).error, 'bad_request', 'and a body')
+  same(w.tool(pr, 'team.pr', { title: 'Fix', text: 'Body\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>' }).detail, 'ai_attribution', 'an AI co-author trailer is refused')
+  same(w.tool(pr, 'team.pr', { title: 'Fix', text: 'Body\n\n\u{1F916} Generated with [Claude Code](https://claude.com/claude-code)' }).detail, 'ai_attribution', 'the Generated with footer too')
+  same(w.tool(pr, 'team.pr', { title: 'Fix', text: 'x', extra: 1 }).error, 'bad_request', 'a param outside the tool')
+  w.tick()
+  const body = 'Fixes #12.\n\nThe completer read a null player.\n\nI used Claude Code to help find and implement this change; I reviewed and tested it myself.'
+  const r = w.tool(pr, 'team.pr', { title: '  Fix the\ttab completion NPE ', text: body })
+  w.commit(r, 'team pr')
+  t = w.task(t1)
+  const fin = w.rt().approvals.find((a) => a.kind === 'final' && a.taskId === t1 && a.state === 'pending')
+  check(t.phase === 'userOk' && t.prText.title === 'Fix the tab completion NPE' && t.prText.body === body && t.prText.by === 'writer' && fin && fin.payload.summary === 'Fix the tab completion NPE' && r.result.approvalId === fin.id && r.result.concluded === 'pr', 'team pr: review/userOk, the text on the task, the final OK names the title', r.result)
+  same(w.tool(pr, 'team.pr', { title: 'Again', text: 'x' }).reason, 'concluded', 'the run concluded with team pr')
+  const view = M.approvalView(w.rt(), fin, w.def)
+  same(view.payload.pr, { title: 'Fix the tab completion NPE', body, upstream: 'Acme/Up', draft: true }, 'the final OK view carries the pull request it opens')
+  w.finish(pr)
+  w.commit(w.decide(user, fin.id, 'approve', undefined, { ahead: 1 }), 'final approve of a pr task')
+  t = w.task(t1)
+  const integ = w.rt().approvals.find((a) => a.kind === 'integrate' && a.taskId === t1 && a.state === 'pending')
+  check(t.phase === 'integrating' && integ, 'the final OK -> integrating with the integrate approval (Integrar opens the pull request)')
+  same(M.approvalView(w.rt(), integ, w.def).payload.pr, { upstream: 'Acme/Up', draft: true }, 'the integrate view says it opens a pull request')
+  const detail = M.taskDetail(w.rt(), t, { def: w.def.def, needs: [], trusted: w.def, recent: [] })
+  check(detail.prTarget.upstream === 'Acme/Up' && detail.prText.title === 'Fix the tab completion NPE' && detail.reviewInfo.prAgentId === 'writer', 'the task detail names the target, the text and the writer')
+
+  // A writer that ends without `team pr`: one continuation, then a prNoText card (the QA rule).
+  const t2 = w.create('Second', { assignee: 'dev-2', needsPlan: false, repoId: 'up' })
+  const e2 = w.go('dev-2', t2, 'exec')
+  w.commit(w.tool(e2, 'team.review', {}), 'review t2')
+  w.finish(e2)
+  const q2 = w.go(w.task(t2).review.qaAgentId, t2, 'qa')
+  w.commit(w.tool(q2, 'team.verdict', { verdict: 'approve', text: 'ok' }), 'approve t2')
+  w.finish(q2)
+  const p1 = w.go('writer', t2, 'pr', { reason: 'prText' })
+  w.finish(p1, { facts: { digest: { tools: 2, families: { read: 2 }, files: [] }, toolCalls: 2 } })
+  check(w.task(t2).next?.reason === 'continuation' && w.task(t2).counters.continuations === 1, 'a writer run without team pr: one continuation')
+  const p2 = w.go('writer', t2, 'pr', { reason: 'continuation' })
+  w.finish(p2, { facts: { digest: { tools: 1, families: { read: 1 }, files: [] }, toolCalls: 1 } })
+  const b = w.task(t2)
+  check(b.state === 'blocked' && b.blocked.reason.why === 'prNoText' && b.blocked.resume.phase === 'prText', 'the second: blocked with a prNoText card, resuming to prText')
+  w.commit(w.answer(user, b.blocked.reason.cardId, { action: 'retry' }), 'retry from the prNoText card')
+  check(w.task(t2).phase === 'prText' && w.task(t2).next.agentId === 'writer' && w.task(t2).next.mode === 'pr', 'retry: back to the writer')
+
+  // A repo without `pr` is as before: QA approve goes straight to the final OK.
+  const t3 = w.create('Main repo task', { assignee: 'dev', needsPlan: false })
+  const e3 = w.go('dev', t3, 'exec')
+  w.commit(w.tool(e3, 'team.review', {}), 'review t3')
+  w.finish(e3)
+  const q3 = w.go(w.task(t3).review.qaAgentId, t3, 'qa')
+  w.commit(w.tool(q3, 'team.verdict', { verdict: 'approve', text: 'ok' }), 'approve t3')
+  check(w.task(t3).phase === 'userOk', 'a main repo task skips prText')
+  w.finish(q3)
+
+  // No QA role: review goes to the writer first.
+  const nq = world({ files: prFiles({ noQa: true }) })
+  const n1 = nq.create('No QA', { assignee: 'dev', needsPlan: false, repoId: 'up' })
+  const ne = nq.go('dev', n1, 'exec')
+  nq.commit(nq.tool(ne, 'team.review', { text: 'Done' }), 'review without QA on a pr repo')
+  const nt = nq.task(n1)
+  check(nt.phase === 'prText' && nt.review.prAgentId === 'writer' && nq.rt().comments[n1].at(-1).sys?.key === 'noQaRole', 'no QA role: review/prText with the noQaRole note')
+
+  // aiAttribution: false -> Claude runs get --settings <file>; Codex never does; the file turns the trailers off.
+  const sid = { kind: 'new', sessionId: '00000001-0000-4000-8000-000000000000' }
+  const withSettings = M.teamArgv({ provider: 'claude', profile: 'total', session: sid, cwd: 'C:\\repo', settingsFile: 'C:\\data\\teams\\tm-1\\claude-settings.json' }).argv
+  const si = withSettings.indexOf('--settings')
+  check(si > 0 && withSettings[si + 1] === 'C:\\data\\teams\\tm-1\\claude-settings.json', 'teamArgv: settingsFile gives --settings <file>', withSettings)
+  check(!M.teamArgv({ provider: 'claude', profile: 'total', session: sid, cwd: 'C:\\repo' }).argv.includes('--settings'), 'teamArgv: no settingsFile, no --settings')
+  check(!M.teamArgv({ provider: 'codex', profile: 'total', session: sid, cwd: 'C:\\repo', settingsFile: 'C:\\x.json' }).argv.includes('--settings'), 'teamArgv: Codex never gets --settings')
+  const settings = JSON.parse(M.CLAUDE_NO_ATTRIBUTION_SETTINGS)
+  check(settings.attribution.commit === '' && settings.attribution.pr === '' && settings.includeCoAuthoredBy === false, 'the no-attribution settings blank the commit and PR attribution', settings)
+}
+
 hashAndGrantChecks()
 planChecks()
+prChecks()
 qaChecks()
 finalChecks()
 replanChecks()

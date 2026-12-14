@@ -24,11 +24,15 @@ import {
   CARD_OPTIONS_MAX,
   CARD_QUESTION_MAX,
   COMMENT_TEXT_MAX,
+  AI_ATTRIBUTION_RE,
   CONCLUDE_GRACE_MS,
   LEAD_THREAD,
+  PR_BODY_MAX,
+  PR_TITLE_MAX,
   TASK_ID_RE,
   TEAM_PLAN_MAX,
   type Actor,
+  type AgentState,
   type Run,
   type TaskPriority,
   type TeamCard,
@@ -39,7 +43,7 @@ import {
 import type { TaskDraft, TaskPatch } from '@shared/team-protocol'
 import { WS_NOTE_TITLE_MAX } from '@shared/ws-notes'
 import { openSystemCard } from './agents'
-import { addApproval, cancelPending, decideApproval, hireOf, qaAgentFor, sha256Utf8 } from './approvals'
+import { addApproval, cancelPending, decideApproval, hireOf, landsAsPr, prAgentFor, qaAgentFor, sha256Utf8 } from './approvals'
 import { addComment, appendComment, createTask, updateTask } from './tasks'
 import type { FlowCtx, FlowError, FlowResult, TeamEffect, TeamToolCall } from './types'
 
@@ -63,6 +67,7 @@ const PARAMS: Readonly<Partial<Record<TeamToolName, readonly string[]>>> = {
   done: ['text'],
   approve: ['plan'],
   hire: ['text'],
+  pr: ['title', 'text'],
 }
 
 /** CARD_ID_RE allows 7 digits. */
@@ -205,6 +210,32 @@ function toUserOk(rt: TeamRuntime, task: TeamTask, who: Actor, summary: string, 
   return { ok: true, rt: { ...out, tasks: replaceTask(out.tasks, t) }, id: added.id }
 }
 
+/**
+ * App 2.16.0: QA approved (or the Dev asked for review without a QA role) a task whose repo lands as a pull request:
+ * review/prText for its PR writer, who ends with `team pr`; the final OK comes then.
+ */
+function toPrText(rt: TeamRuntime, task: TeamTask, writer: AgentState, ctx: Pick<FlowCtx, 'now'>, review?: TeamTask['review']): TeamRuntime {
+  const t: TeamTask = {
+    ...task, state: 'review', phase: 'prText', stateSince: ctx.now, updatedAt: ctx.now,
+    review: { ...(review ?? task.review), prAgentId: writer.id },
+    next: { agentId: writer.id, mode: 'pr', reason: 'prText', since: ctx.now },
+  }
+  return { ...rt, tasks: replaceTask(rt.tasks, t) }
+}
+
+/** The PR writer of a task that lands as a pull request, or null (no `pr` repo, no writer agent: the final OK as before). */
+function writerOf(rt: TeamRuntime, task: TeamTask, ctx: FlowCtx): AgentState | null {
+  return landsAsPr(ctx.def.def, task.repoId) ? prAgentFor(rt, ctx.def.def, task) : null
+}
+
+/** A pull request title: one line (controls and runs of spaces to one space), redacted, within PR_TITLE_MAX; null when it is not one. */
+function prTitleOf(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  // eslint-disable-next-line no-control-regex
+  const s = redactCredentials(v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim())
+  return s !== '' && s.length <= PR_TITLE_MAX ? s : null
+}
+
 /** The terminal tools (5.3, the task machine of 4.2). `run` is the caller's active run, its role and mode already checked. */
 function terminal(rt: TeamRuntime, run: Run, task: TeamTask | undefined, name: TeamToolName, p: Record<string, unknown>, ctx: FlowCtx): Moved {
   const who: Actor = { kind: 'agent', agentId: run.agentId, runId: run.id, roleKind: run.roleKind }
@@ -266,6 +297,16 @@ function terminal(rt: TeamRuntime, run: Run, task: TeamTask | undefined, name: T
         effects.push({ kind: 'dispatch' })
         return { ok: true, rt: out, effects, result: {} }
       }
+      // App 2.16.0: no QA role, and the task lands as a pull request: its writer first.
+      const writer = writerOf(rt, task, ctx)
+      if (writer) {
+        let out: TeamRuntime | Fail = toPrText(rt, task, writer, ctx)
+        if (text) out = note(out, effects, { author: who, target: task.id, kind: 'comment', text, forAgent: writer.id }, ctx)
+        if (!('ok' in out)) out = note(out, effects, { author: { kind: 'system' }, target: task.id, kind: 'system', text: '', sys: { key: 'noQaRole' } }, ctx)
+        if ('ok' in out) return out
+        effects.push({ kind: 'dispatch' })
+        return { ok: true, rt: out, effects, result: {} }
+      }
       const moved = toUserOk(rt, task, who, text ?? '', ctx)
       if (!moved.ok) return moved
       let out: TeamRuntime | Fail = moved.rt
@@ -284,6 +325,14 @@ function terminal(rt: TeamRuntime, run: Run, task: TeamTask | undefined, name: T
       const text = agentText(p.text, COMMENT_TEXT_MAX, true)
       if (!text) return fail('bad_request')
       if (p.verdict === 'approve') {
+        // App 2.16.0: a task that lands as a pull request goes to its writer before the final OK.
+        const writer = writerOf(rt, task, ctx)
+        if (writer) {
+          const out = note(toPrText(rt, task, writer, ctx, { ...task.review, lastVerdict: 'approve' }), effects, { author: who, target: task.id, kind: 'review', text, forAgent: writer.id }, ctx)
+          if ('ok' in out) return out
+          effects.push({ kind: 'dispatch' })
+          return { ok: true, rt: out, effects, result: {} }
+        }
         const moved = toUserOk(rt, task, who, text, ctx, { ...task.review, lastVerdict: 'approve' })
         if (!moved.ok) return moved
         const out = note(moved.rt, effects, { author: who, target: task.id, kind: 'review', text }, ctx)
@@ -327,6 +376,23 @@ function terminal(rt: TeamRuntime, run: Run, task: TeamTask | undefined, name: T
       if (text) out = note(out, effects, { author: who, target: task.id, kind: 'comment', text }, ctx)
       if ('ok' in out) return out
       return { ok: true, rt: out, effects, result: { approvalId: moved.id } }
+    }
+
+    case 'pr': {
+      // App 2.16.0: review/prText -> review/userOk with the final approval; the PR opens with this text at Integrar.
+      if (!task) return fail('forbidden')
+      if (task.state !== 'review' || task.phase !== 'prText') return stale()
+      if (task.review.prAgentId !== run.agentId) return fail('forbidden')
+      const title = prTitleOf(p.title)
+      const body = agentText(p.text, PR_BODY_MAX, true)
+      if (!title || !body) return fail('bad_request')
+      // Never an AI attribution line: the pull request is the user's (the disclosure sentence some projects ask for is fine).
+      if (AI_ATTRIBUTION_RE.test(title) || AI_ATTRIBUTION_RE.test(body)) return fail('bad_request', { detail: 'ai_attribution' })
+      const withText: TeamTask = { ...task, prText: { title, body, by: run.agentId, at: ctx.now } }
+      const moved = toUserOk({ ...rt, tasks: replaceTask(rt.tasks, withText) }, withText, who, title, ctx)
+      if (!moved.ok) return moved
+      effects.push({ kind: 'dispatch' })
+      return { ok: true, rt: moved.rt, effects, result: { approvalId: moved.id } }
     }
 
     case 'approve': {

@@ -128,6 +128,7 @@ export const MODE_KEY: Record<RunMode, MessageKey> = {
   plan: 'teams.mode.plan',
   exec: 'teams.mode.exec',
   qa: 'teams.mode.qa',
+  pr: 'teams.mode.pr',
   lead: 'teams.mode.lead',
   free: 'teams.mode.free',
 }
@@ -154,6 +155,7 @@ export const TRIGGER_KEY: Record<WakeReason, MessageKey> = {
   triage: 'teams.trigger.triage',
   leadApproval: 'teams.trigger.leadApproval',
   manual: 'teams.trigger.manual',
+  prText: 'teams.trigger.prText',
 }
 
 /**

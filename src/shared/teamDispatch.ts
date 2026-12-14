@@ -82,15 +82,18 @@ function modeFor(t: TeamTask, agentId: string): RunMode | null {
       if (t.assignee !== agentId) return null
       return t.phase === 'planning' ? 'plan' : t.phase === 'executing' && todoMode(t) === 'exec' ? 'exec' : null
     case 'review':
-      return t.phase === 'qa' && t.review.qaAgentId === agentId ? 'qa' : null
+      if (t.phase === 'qa') return t.review.qaAgentId === agentId ? 'qa' : null
+      // App 2.16.0: the PR writer of a task that lands as a pull request.
+      return t.phase === 'prText' && t.review.prAgentId === agentId ? 'pr' : null
     default:
       return null
   }
 }
 
-/** The agent a task's phase lets run (assignee, or the QA agent in qa), or undefined. */
+/** The agent a task's phase lets run (assignee, the QA agent in qa, the PR writer in prText), or undefined. */
 function runnerOf(t: TeamTask): string | undefined {
-  return t.state === 'review' ? (t.phase === 'qa' ? t.review.qaAgentId : undefined) : t.assignee
+  if (t.state !== 'review') return t.assignee
+  return t.phase === 'qa' ? t.review.qaAgentId : t.phase === 'prText' ? t.review.prAgentId : undefined
 }
 
 /** Queued comments (forAgent && !deliveredRunId) per `agentId|target`: count, oldest time, whether the user wrote one. */
@@ -329,7 +332,7 @@ export function candidatesOf(rt: TeamRuntime, def: TeamDefinition, goalHash: str
 
 // ---- gates (plan 3.7, design 2.9 G1..G6) --------------------------------------------------------
 
-const TASK_MODES: ReadonlySet<RunMode> = new Set<RunMode>(['plan', 'exec', 'qa'])
+const TASK_MODES: ReadonlySet<RunMode> = new Set<RunMode>(['plan', 'exec', 'qa', 'pr'])
 
 /**
  * Gates in order, first failure defers:
@@ -501,7 +504,7 @@ export const PLAN_HEADING_RE = /^\s*(?:next steps?|plan)\s*:/im
 /**
  * Decision 68 (paperclip run-liveness: workspace setup or reads alone are not evidence):
  * cancelled | takenOver | interrupted -> undefined; concluded -> 'concluded' (also when failed afterwards); failed ->
- * 'failed'; maxTurns -> 'progress'; teamWrites > 0, fileEdits > 0 or treeMoved -> 'progress'; mode plan|qa or roleKind
+ * 'failed'; maxTurns -> 'progress'; teamWrites > 0, fileEdits > 0 or treeMoved -> 'progress'; mode plan|qa|pr or roleKind
  * research with digest.tools > 0 (reads are the work there) -> 'progress'; the `run` family alone (a shell that read files
  * or ran git status or tests) is NOT progress in exec mode; PLANNING_ONLY_RE or PLAN_HEADING_RE on the final text ->
  * 'planOnly'; else 'empty'. A run still active has no outcome either.
@@ -512,7 +515,7 @@ export function classifyOutcome(e: RunEvidence): RunOutcome | undefined {
   if (e.state === 'failed' || (e.isError && !e.maxTurns)) return 'failed'
   if (e.maxTurns) return 'progress'
   if (e.teamWrites > 0 || e.fileEdits > 0 || e.treeMoved === true) return 'progress'
-  if ((e.mode === 'plan' || e.mode === 'qa' || e.roleKind === 'research') && (e.digest?.tools ?? 0) > 0) return 'progress'
+  if ((e.mode === 'plan' || e.mode === 'qa' || e.mode === 'pr' || e.roleKind === 'research') && (e.digest?.tools ?? 0) > 0) return 'progress'
   const text = e.finalText ?? ''
   if (PLANNING_ONLY_RE.test(text) || PLAN_HEADING_RE.test(text)) return 'planOnly'
   return 'empty'
@@ -521,7 +524,7 @@ export function classifyOutcome(e: RunEvidence): RunOutcome | undefined {
 // ---- after a run (4.1 policy table) -------------------------------------------------------------
 
 /** The phase a task-keyed mode runs in (I3). */
-const MODE_PHASE: Readonly<Partial<Record<RunMode, TaskPhase>>> = { plan: 'planning', exec: 'executing', qa: 'qa' }
+const MODE_PHASE: Readonly<Partial<Record<RunMode, TaskPhase>>> = { plan: 'planning', exec: 'executing', qa: 'qa', pr: 'prText' }
 /** Actions of a card that blocks a task after a run: run it again, send it back to todo, or cancel it. */
 const BLOCK_ACTIONS: readonly CardAction[] = ['retry', 'toTodo', 'cancelTask']
 
@@ -694,11 +697,12 @@ export function afterRunPolicy(f: RunEndFacts): PolicyDecision {
   // Row: task gone, done, cancelled or out of the run's phase -> only the provider rows.
   if (!live || !counters) return out
 
-  if (run.mode === 'qa') {
+  if (run.mode === 'qa' || run.mode === 'pr') {
+    // App 2.16.0: a PR writer that ended without `team pr` gets the QA rule (one continuation, then a card).
     if (counters.continuations < 1) {
       out.next = sameAs(run, 'continuation', now)
       out.counters = { ...out.counters, continuations: counters.continuations + 1 }
-    } else out.block = blockCard('qaNoVerdict')
+    } else out.block = blockCard(run.mode === 'qa' ? 'qaNoVerdict' : 'prNoText')
     return out
   }
   if (run.outcome === 'progress') {

@@ -14,13 +14,15 @@
  */
 import { createHash } from 'crypto'
 import { promises as fsp } from 'fs'
-import { DIFF_STAT_TOP_MAX, taskNumOf, taskSlug, teamWorktreeOwner, type ResolvedRepo, type TaskDiffStat, type TaskWorktree, type TeamTask, type TreeMark } from '@shared/teams'
+import { DIFF_STAT_TOP_MAX, PR_BASE_REMOTE, taskNumOf, taskSlug, teamWorktreeOwner, type ResolvedRepo, type TaskDiffStat, type TaskWorktree, type TeamTask, type TreeMark } from '@shared/teams'
 import type { WorktreeAddError, WorktreeAddReq, WorktreeAddRes, WorktreeInspectRes, WorktreeRemoveReq, WorktreeRemoveRes } from '@shared/worktree-types'
 import { MAX_GIT_PROCS, type GitRunner } from '../git/gitExec'
 import { parseNumstatZ, sumNumstat } from '../git/porcelain'
 
 /** Per git call (the small queries); `worktree add` keeps the service's own 120 s. */
 export const TASK_GIT_TIMEOUT_MS = 15_000
+/** App 2.16.0: the fetch of a pull request repo's base from its upstream remote. */
+export const PR_BASE_FETCH_TIMEOUT_MS = 120_000
 /** The diff stat QA gets in its prompt (PhaseInput.qa.stat). */
 export const QA_STAT_MAX_BYTES = 4 * 1024
 /** Slug suffixes tried when the task's slug is taken by a tree this task does not own (`-r2` .. `-r9`). */
@@ -50,6 +52,8 @@ export interface TaskWorktreesDeps {
   worktrees: TeamWorktreeApi
   git: GitRunner
   now?: () => number
+  /** teams.log: codes and ids only. */
+  log?: (line: string) => void
 }
 
 async function isDir(p: string): Promise<boolean> {
@@ -105,6 +109,8 @@ export class TaskWorktrees {
       const slug = own.branch.slice('sn/'.length)
       return { ok: true, worktree: { path: own.path, branch: own.branch, base: own.baseSha, baseBranch: repo.baseBranch, slug, createdAt: own.createdAt || this.now(), owner } }
     }
+    // App 2.16.0: a pull request repo's task starts from its upstream's newest base, so its branch holds only its own work.
+    if (repo.pr) await this.syncPrBase(repo)
     let base = ''
     try {
       base = (await this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${repo.baseBranch}^{commit}`], repo.repoRoot)).trim()
@@ -123,6 +129,60 @@ export class TaskWorktrees {
       if (res.error !== 'branch_exists' && res.error !== 'path_exists') return { ok: false, error: res.error }
     }
     return { ok: false, error: 'branch_exists' }
+  }
+
+  /**
+   * App 2.16.0: the base branch of a pull request repo follows its upstream: `fetch upstream <base>` into
+   * refs/remotes/upstream/<base>, then the local base moves there only as a fast-forward and only while no worktree has
+   * it checked out (`update-ref` with the old tip, so a commit in between is never lost; the clone's checkout never
+   * moves). A pull request repo never merges into its local base, so this is its only writer. Any failure leaves the
+   * base as it was (the task then starts from it): a fetch offline, a base checked out, a base that has its own commits.
+   */
+  async syncPrBase(repo: ResolvedRepo): Promise<'synced' | 'current' | 'skipped'> {
+    const root = repo.repoRoot
+    const local = `refs/heads/${repo.baseBranch}`
+    const remote = `refs/remotes/${PR_BASE_REMOTE}/${repo.baseBranch}`
+    const skip = (why: string): 'skipped' => {
+      this.deps.log?.(`pr base ${repo.repoId} not synced: ${why}`)
+      return 'skipped'
+    }
+    try {
+      await this.git(['-c', 'core.hooksPath=.no-hooks', 'fetch', '--no-tags', '--quiet', PR_BASE_REMOTE, `+${local}:${remote}`], root, PR_BASE_FETCH_TIMEOUT_MS)
+    } catch {
+      return skip('fetch')
+    }
+    const sha = async (ref: string): Promise<string> => {
+      try {
+        const out = (await this.git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root)).trim()
+        return FULL_SHA_RE.test(out) ? out.toLowerCase() : ''
+      } catch {
+        return ''
+      }
+    }
+    const up = await sha(remote)
+    if (!up) return skip('no upstream base')
+    const cur = await sha(local)
+    if (cur === up) return 'current'
+    try {
+      const list = await this.git(['worktree', 'list', '--porcelain'], root)
+      if (list.split('\n').some((l) => l.trim() === `branch ${local}`)) return skip('checked out')
+    } catch {
+      return skip('worktree list')
+    }
+    if (cur) {
+      try {
+        await this.git(['merge-base', '--is-ancestor', cur, up], root)
+      } catch {
+        return skip('diverged')
+      }
+    }
+    try {
+      // The old tip as a CAS (40 zeros: the branch must not exist yet).
+      await this.git(['update-ref', '-m', 'snagentsos: pr base', local, up, cur || '0'.repeat(up.length)], root)
+    } catch {
+      return skip('update-ref')
+    }
+    return 'synced'
   }
 
   /** Every other entry of `owner` (stale: ensure found its folder gone) loses the owner; `keep` is the tree just made. */
@@ -322,10 +382,11 @@ export class TaskWorktrees {
    * a commit or a write that lands in between is `changed`, never lost. The caller checked that no run, integrate
    * nor takeover uses the tree.
    */
-  remove(task: TeamTask, expect: { tip: string; dirty: number }): Promise<WorktreeRemoveRes> {
+  remove(task: TeamTask, expect: { tip: string; dirty: number }, o: { keepBranch?: boolean } = {}): Promise<WorktreeRemoveRes> {
     const wt = task.worktree
     if (!wt) return Promise.resolve({ ok: false, error: 'not_managed', detail: 'task' })
-    const req: WorktreeRemoveReq = { path: wt.path, deleteBranch: true, expectDirty: Math.max(0, Math.floor(expect.dirty)) }
+    // App 2.16.0 (`keepBranch`): a task whose pull request is open loses only its folder; its `sn/` branch stays.
+    const req: WorktreeRemoveReq = { path: wt.path, deleteBranch: o.keepBranch !== true, expectDirty: Math.max(0, Math.floor(expect.dirty)) }
     if (FULL_SHA_RE.test(expect.tip)) req.expectTip = expect.tip.toLowerCase()
     return this.deps.worktrees.remove(req, { owner: wt.owner }).then((res) => {
       if (res.ok) this.liveCache.delete(wt.path)

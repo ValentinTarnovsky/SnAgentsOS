@@ -30,6 +30,7 @@ export const CARD_WHY_KEY: Record<CardReason, MessageKey> = {
   spawnFailed: 'teams.cardWhy.spawnFailed',
   cliOff: 'teams.cardWhy.cliOff',
   orphan: 'teams.cardWhy.orphan',
+  prNoText: 'teams.cardWhy.prNoText',
 }
 
 export const CARD_ACTION_KEY: Record<CardAction, MessageKey> = {

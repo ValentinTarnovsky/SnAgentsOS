@@ -49,6 +49,30 @@ const errOf = (res, code) => errs(res).find((e) => e.code === code)
 const withRole = (id, front, body) => parse(base(roleMd(id, front, body)))
 const withTeam = (front, body) => parse([teamMd(front, body), LEAD, DEV])
 
+/** App 2.16.0: repo.<id>.pr and prDraft, the team's prWriter and aiAttribution. */
+function prChecks() {
+  const WRITER = roleMd('writer', 'name: Writer\nkind: custom\nprovider: claude\npermission: readonly')
+  const withPr = (front, ...roles) => parse([teamMd(front), LEAD, DEV, ...roles])
+  const good = withPr('name: Demo\nrepo.paper.path: ../paper\nrepo.paper.baseBranch: main\nrepo.paper.pr: PaperMC/Paper\nrepo.paper.prDraft: true\nprWriter: writer\naiAttribution: false', WRITER)
+  check(good.ok && same(good.def.extraRepos, [{ id: 'paper', path: '../paper', baseBranch: 'main', pr: 'PaperMC/Paper', prDraft: true }]) && good.def.prWriter === 'writer' && good.def.aiAttribution === false, 'a pull request repo, its writer and aiAttribution false parse')
+  const plain = parse(base())
+  check(plain.ok && plain.def.prWriter === undefined && plain.def.aiAttribution === undefined && !('pr' in (plain.def.extraRepos[0] ?? {})), 'without them the definition is as before (no new keys)')
+  check(withPr('name: Demo\naiAttribution: true').ok && withPr('name: Demo\naiAttribution: true').def.aiAttribution === undefined, 'aiAttribution true is the default and is not stored')
+  check(errOf(withPr('name: Demo\naiAttribution: maybe'), 'bad_value')?.key === 'aiAttribution', 'aiAttribution is a boolean')
+  check(errOf(withPr('name: Demo\nrepo.x.path: ../x\nrepo.x.pr: not a repo', WRITER), 'bad_value')?.key === 'repo.x.pr', 'pr is Owner/Name')
+  check(errOf(withPr('name: Demo\nrepo.x.path: ../x\nrepo.x.pr: a/..\nprWriter: writer', WRITER), 'bad_value')?.key === 'repo.x.pr' && errOf(withPr('name: Demo\nrepo.x.path: ../x\nrepo.x.pr: -a/b\nprWriter: writer', WRITER), 'bad_value')?.key === 'repo.x.pr', 'pr refuses .. and a leading hyphen')
+  check(errOf(withPr('name: Demo\nrepo.x.path: ../x\nrepo.x.prDraft: yes', WRITER), 'bad_value')?.key === 'repo.x.prDraft', 'prDraft is a boolean')
+  check(errOf(withPr('name: Demo\nrepo.x.path: ../x\nrepo.x.prDraft: true\nprWriter: writer', WRITER), 'required')?.key === 'repo.x.pr', 'prDraft needs pr')
+  check(errOf(withPr('name: Demo\nrepo.x.path: ../x\nrepo.x.pr: a/b', WRITER), 'required')?.key === 'prWriter', 'a pull request repo needs prWriter')
+  check(errOf(withPr('name: Demo\nrepo.x.path: ../x\nrepo.x.pr: a/b\nprWriter: ghost', WRITER), 'pr_writer')?.detail === 'ghost', 'prWriter names an existing role')
+  check(errOf(withPr('name: Demo\nrepo.x.path: ../x\nrepo.x.pr: a/b\nprWriter: lead', WRITER), 'pr_writer')?.detail === 'lead', 'prWriter is never the lead')
+  check(errOf(withPr('name: Demo\nprWriter: Bad Id'), 'bad_value')?.key === 'prWriter', 'prWriter is a role id')
+  check(T.GITHUB_REPO_RE.test('EssentialsX/Essentials') && T.GITHUB_REPO_RE.test('a/b.c-d_e') && !T.GITHUB_REPO_RE.test('a//b') && !T.GITHUB_REPO_RE.test('a/b/c') && !T.GITHUB_REPO_RE.test('a-/b') && !T.GITHUB_REPO_RE.test('a/.'), 'GITHUB_REPO_RE')
+  check(T.AI_ATTRIBUTION_RE.test('x\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>') && T.AI_ATTRIBUTION_RE.test('Generated with [Claude Code](https://claude.com/claude-code)') && T.AI_ATTRIBUTION_RE.test('co-authored-by: bot <x@anthropic.com>'), 'AI_ATTRIBUTION_RE finds the trailer and the footer')
+  check(!T.AI_ATTRIBUTION_RE.test('I used Claude Code to help find and implement this change; I reviewed and tested it myself.') && !T.AI_ATTRIBUTION_RE.test('Co-authored-by: Jane <jane@x.com>'), 'AI_ATTRIBUTION_RE leaves a disclosure sentence and a human co-author')
+  check(T.columnOf({ state: 'review', phase: 'prText' }) === 'review', 'prText is in the review column')
+}
+
 function staticChecks() {
   for (const file of SHARED) {
     const text = fs.readFileSync(path.join(root, file), 'utf8')
@@ -156,9 +180,13 @@ function repoChecks() {
   check(errOf(withTeam('name: Demo\nrepo.main.path: ../x'), 'bad_name')?.key === 'repo.main.path', 'repo id main is the team repo')
   check(errOf(withTeam('name: Demo\nrepo.Lib.path: ../x'), 'bad_name')?.detail === 'Lib', 'repo ids follow REPO_ID_RE')
   check(errOf(withTeam('name: Demo\nrepo.lib.url: x'), 'unknown_key')?.key === 'repo.lib.url', 'unknown repo property')
-  const five = ['a', 'b', 'c', 'd', 'e'].map((id) => `repo.${id}.path: ../${id}`).join('\n')
-  const tooMany = withTeam(`name: Demo\n${five}`)
-  check(errOf(tooMany, 'too_many')?.key === 'repo.e.path' && errOf(tooMany, 'too_many').line === 7, 'more than 4 extra repos')
+  // App 2.16.0: 8 extra repos (4 before).
+  const nine = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map((id) => `repo.${id}.path: ../${id}`).join('\n')
+  const tooMany = withTeam(`name: Demo\n${nine}`)
+  check(D.EXTRA_REPOS_MAX === 8 && errOf(tooMany, 'too_many')?.key === 'repo.i.path' && errOf(tooMany, 'too_many').line === 11, 'more than 8 extra repos')
+  const eight = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((id) => `repo.${id}.path: ../${id}`).join('\n')
+  check(withTeam(`name: Demo\n${eight}`).ok, '8 extra repos parse')
+  prChecks()
   check(errOf(withTeam(`name: Demo\nrepo.lib.path: ${'p'.repeat(1025)}`), 'too_large')?.key === 'repo.lib.path', 'extra repo path capped at 1024')
   check(errOf(withTeam('name: Demo\nrepo.lib.path: x\nrepo.lib.verify: a\u0007b'), 'bad_value')?.key === 'repo.lib.verify' && errOf(withTeam('name: Demo\nrepo.lib.path: x\u0001y'), 'bad_value')?.key === 'repo.lib.path', 'control characters refused in repo values')
   check(same(codes(withTeam('name: Demo\nrepo.lib.path: x\u0001y')), ['bad_value']), 'a refused path is one error, not also "required"')

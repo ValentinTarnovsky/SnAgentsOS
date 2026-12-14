@@ -67,9 +67,14 @@ const CLI_NAMES = ['snaos', 'snaos.cmd', 'snaos.bat', 'snaos.exe']
 /** Claude and Codex session / thread ids are UUIDs (fixtures of S1 and S4). */
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** A plan-mode run is always readonly (plan 3.4); otherwise the role's profile. */
+/**
+ * A plan-mode run is always readonly (plan 3.4); otherwise the role's profile. App 2.16.0: a pull request text run
+ * (mode `pr`) of a `total` role is readonly too: QA approved that tree, so the writer reads it and never adds a commit
+ * Integrar would push unreviewed (a `custom` role keeps its own list, the user wrote it).
+ */
 export function effectiveProfile(permission: PermissionProfile, mode: RunMode): PermissionProfile {
-  return mode === 'plan' ? 'readonly' : permission
+  if (mode === 'plan') return 'readonly'
+  return mode === 'pr' && permission === 'total' ? 'readonly' : permission
 }
 
 /** True when the role's base permission writes (total, custom): it decides the task worktree (decision 24) and the write lock. */
@@ -109,7 +114,15 @@ export interface TeamArgvInput {
    * still covered.
    */
   protect?: { readDeny: readonly string[]; writeDeny: readonly string[] }   // absolute paths, never user text
+  /**
+   * App 2.16.0, Claude only: a settings file main wrote (CLAUDE_NO_ATTRIBUTION_SETTINGS) for a team whose definition
+   * says `aiAttribution: false`: `--settings <file>`, above the user's own settings, so no commit or pull request of the
+   * run gets Claude Code's Co-Authored-By trailer or footer.
+   */
+  settingsFile?: string
 }
+/** App 2.16.0: the settings text of TeamArgvInput.settingsFile (Claude Code's attribution off, and its older switch too). */
+export const CLAUDE_NO_ATTRIBUTION_SETTINGS = `${JSON.stringify({ attribution: { commit: '', pr: '' }, includeCoAuthoredBy: false }, null, 2)}\n`
 export interface TeamArgv {
   argv: string[]
   sandbox?: 'read-only' | 'danger-full-access'     // Codex only
@@ -147,6 +160,7 @@ function claudeArgv(i: TeamArgvInput): string[] {
   if (i.model && i.model !== 'default' && isClaudeModel(i.model)) argv.push('--model', i.model)
   if (i.effort && (CLAUDE_EFFORTS as readonly string[]).includes(i.effort)) argv.push('--effort', i.effort)
   if (i.systemFile) argv.push('--append-system-prompt-file', i.systemFile)
+  if (i.settingsFile) argv.push('--settings', i.settingsFile)
   const protect = protectRules(i.protect)
   // Grants only on allowlist profiles (total needs none) and never one that reopens what the profile denies.
   const grants = (i.grants ?? []).filter(isGrantable)
@@ -183,7 +197,7 @@ function codexArgv(i: TeamArgvInput, sandbox: 'read-only' | 'danger-full-access'
 
 /**
  * Claude: -p --output-format stream-json --verbose ...CLAUDE_ISOLATION_FLAGS (--session-id <uuid> | --resume <uuid>) [--model m] [--effort e]
- *   --append-system-prompt-file <file> --permission-mode <mode> [--allowedTools ...] [--disallowedTools ...]
+ *   --append-system-prompt-file <file> [--settings <file>] --permission-mode <mode> [--allowedTools ...] [--disallowedTools ...]
  *   total:    bypassPermissions, --disallowedTools ...CLAUDE_TOTAL_DENY ...protect rules
  *   readonly: dontAsk, --allowedTools ...CLAUDE_READONLY_ALLOW ...CLAUDE_TEAM_TOOLS ...grants, --disallowedTools ...CLAUDE_READONLY_DENY ...protect rules
  *   custom:   dontAsk, --allowedTools ...allowedTools (but a shell rule that names the CLI) ...CLAUDE_TEAM_TOOLS ...grants, --disallowedTools ...CLAUDE_TOTAL_DENY ...protect rules

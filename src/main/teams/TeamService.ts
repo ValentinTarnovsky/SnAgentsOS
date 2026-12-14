@@ -91,6 +91,7 @@ import { dropTakeover, reconcileTakeovers, settleTakeovers, TAKEOVER_CONFIRM_MS,
 import { applyBlock, applyTool, noteOf, teamNoteText } from './flow/tools'
 import type { FlowCtx, FlowResult, TeamEffect, TeamToolCall } from './flow/types'
 import { createVerifyRunner, integrateHolder, Integrator, type IntegrateResult, type VerifyRunner } from './Integrator'
+import { createGhCli, type GhApi } from './ghCli'
 import type { StreamFacts } from './parsers/types'
 import { createTeamCtl, paramText, type TeamCtlPort, type TeamLiveRun, type TeamReadReply } from './teamCtl'
 import { createClaudeStreamParser } from './parsers/claudeStream'
@@ -211,6 +212,8 @@ export interface TeamServiceDeps {
   // ---- B6 (Integrar). ----
   /** teams:integrateProgress to the renderer (every step of every integrate; the dialog filters its integrationId). */
   sendIntegrate?: (evt: IntegrateProgressEvt) => void
+  /** App 2.16.0: GitHub for a repo that lands as a pull request (test seam; default the gh found in PATH). */
+  gh?: GhApi
 
   // ---- B9 (takeover). ----
   /** Test seam: the takeover op's wait for a stopped run (TAKEOVER_STOP_WAIT_MS) and takeoverBound's wait for its console (TAKEOVER_CONFIRM_MS). */
@@ -536,7 +539,7 @@ export class TeamService implements TeamInternals {
     this.trust = new TeamTrust(store, (id) => join(teamsDir(), id, 'trusted-def.json'), (id) => this.registry.get(id)?.repoRoot ?? null, this.clock)
     this.treeKill = deps.treeKill ?? { sync: (pid) => treeKillSync(pid), signal: (pid, sig) => signalTree(pid, sig), alive: (pid) => pidAlive(pid) }
     this.locks = new WriteLocks({ platform: this.platform, humanWriters: () => this.humanWriters() })
-    this.taskWorktrees = deps.worktrees ? new TaskWorktrees({ worktrees: deps.worktrees, git: deps.git, now: this.clock }) : null
+    this.taskWorktrees = deps.worktrees ? new TaskWorktrees({ worktrees: deps.worktrees, git: deps.git, now: this.clock, log: deps.log }) : null
     // Requirement of B6: the verify runs with the run env base (cleanEnv: no SNAOS_* token), its tree killed at the
     // timeout and by the exit hooks (shutdownSync, prepareInstall).
     this.verifyRunner = createVerifyRunner({
@@ -560,6 +563,7 @@ export class TeamService implements TeamInternals {
           now: this.clock,
           progress: (e) => this.sendIntegrate(e),
           log: deps.log,
+          gh: deps.gh ?? createGhCli(),
         })
       : null
     this.dispatcher = new Dispatcher({
@@ -2055,7 +2059,7 @@ export class TeamService implements TeamInternals {
         if (params.mine !== undefined && typeof params.mine !== 'boolean') return ctlErr('bad_request', 'mine: a boolean')
         const keep = (t: TeamTask): boolean => {
           if (state === 'open' ? t.state === 'done' || t.state === 'cancelled' : state !== undefined && t.state !== (state as TaskState)) return false
-          return !params.mine || t.assignee === who.agentId || (t.phase === 'qa' && t.review.qaAgentId === who.agentId)
+          return !params.mine || t.assignee === who.agentId || (t.phase === 'qa' && t.review.qaAgentId === who.agentId) || (t.phase === 'prText' && t.review.prAgentId === who.agentId)
         }
         const rank = (t: TeamTask): number => {
           const c = columnOf(t)
@@ -3688,7 +3692,7 @@ export class TeamService implements TeamInternals {
       this.locks.releaseAll(integrateHolder(teamId, task.id))
     }
     const outcome: IntegrateOutcome = res.ok
-      ? { ok: true, mergeSha: res.mergeSha, base: res.base, landed: res.landed, ...(res.mergeBase ? { mergeBase: res.mergeBase } : {}) }
+      ? { ok: true, mergeSha: res.mergeSha, base: res.base, landed: res.landed, ...(res.mergeBase ? { mergeBase: res.mergeBase } : {}), ...(res.pr ? { pr: res.pr } : {}) }
       : {
           ok: false, error: res.error, step: res.step, ...(res.files ? { files: res.files } : {}), ...(res.tail ? { tail: res.tail } : {}),
           // B6 review, second round: the drawer, the reopened dialog and a rebaseVerify comment read them from the task.
@@ -3709,6 +3713,11 @@ export class TeamService implements TeamInternals {
     }
     this.deps.log(`integrate ${teamId} ${task.id} ${res.ok ? `landed ${res.landed}` : `failed ${res.error} at ${res.step}`}`)
     this.integrateNotice(teamId, task.id, res.ok)
+    // App 2.16.0: the pull request is open and the branch stays: its worktree (a large tree in a big project) goes now.
+    if (res.ok && res.landed === 'pr') {
+      const removed = await this.removeTaskWorktree(teamId, task.id).catch(() => fail('git_error'))
+      if (removed) this.deps.log(`worktree ${teamId} ${task.id} kept after the pull request: ${removed.error}${removed.detail ? ` ${removed.detail}` : ''}`)
+    }
   }
 
   /** The repos a team integrates into: its main root and every resolved extra repo. */
@@ -3756,11 +3765,13 @@ export class TeamService implements TeamInternals {
     if (insp.exists && insp.dirtyFiles > 0) return fail('dirty_worktree', { detail: 'files' })
     const repo = this.taskRepo(teamId, task)
     if ('ok' in repo) return repo
-    if (await this.branchLoses(repo.repoRoot, wt.branch, wt.baseBranch, insp.tip)) return fail('dirty_worktree', { detail: 'commits' })
+    // App 2.16.0: a task whose pull request is open keeps its branch (the review may ask for more commits): nothing is lost.
+    const keepBranch = !!again.pr
+    if (!keepBranch && (await this.branchLoses(repo.repoRoot, wt.branch, wt.baseBranch, insp.tip))) return fail('dirty_worktree', { detail: 'commits' })
     if (this.teams.get(teamId) !== rec) return fail('not_found')
     // Again after the awaits: a console opened meanwhile keeps the folder too.
     if (this.consoleIn(wt.path)) return fail('busy', { detail: 'shared' })
-    const res = await tw.remove(again, { tip: insp.tip ?? '', dirty: insp.dirtyFiles })
+    const res = await tw.remove(again, { tip: insp.tip ?? '', dirty: insp.dirtyFiles }, { keepBranch })
     if (!res.ok) {
       this.deps.log(`worktree ${teamId} ${taskId} not removed ${res.error}${'detail' in res && res.detail ? ` ${res.detail}` : ''}`)
       const detail = 'detail' in res && typeof res.detail === 'string' ? res.detail : undefined
@@ -4018,6 +4029,8 @@ export class TeamService implements TeamInternals {
       seen.push(main)
       const r: ResolvedRepo = { repoId: x.id, repoRoot: main, baseBranch: x.baseBranch ?? (await currentBranch(this.git, main)) ?? 'main' }
       if (x.verify) r.verify = x.verify
+      // App 2.16.0: the repo lands as a pull request on its upstream.
+      if (x.pr) r.pr = { upstream: x.pr, draft: x.prDraft === true }
       repos.set(x.id, r)
     }
     return { repos, issues }
