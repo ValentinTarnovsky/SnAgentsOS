@@ -174,7 +174,8 @@ export async function showRecoveryCard(): Promise<boolean> {
   if (!info) return false
   const l = lang()
   const n = info.consoles
-  toast.warning(translate(l, 'crash.recovered.title', { app: BRAND.productName }), {
+  // App 2.16.1: main reloaded the window because the GPU process crashed (the renderer itself was fine).
+  toast.warning(translate(l, info.gpu ? 'crash.gpuReloaded.title' : 'crash.recovered.title', { app: BRAND.productName }), {
     body: translate(l, n === 0 ? 'crash.recovered.bodyNone' : n === 1 ? 'crash.recovered.bodyOne' : 'crash.recovered.bodyMany', { n }),
     durationMs: null,
     priority: 3,

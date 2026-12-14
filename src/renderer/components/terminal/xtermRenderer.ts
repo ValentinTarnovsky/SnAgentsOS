@@ -28,6 +28,16 @@ import { BRAND } from '@shared/brand'
  * accept the reset risk; for that path we keep the recreate-on-event heal and
  * the manual Ctrl+Shift+R redraw as defense in depth.
  *
+ * One Canvas case no per-terminal repair reaches (app 2.16.1): a GPU PROCESS
+ * crash can leave the glyph atlas's own 2D canvases dead. xterm keeps that
+ * atlas in a module cache shared by every terminal with the same config (the
+ * mounted, hidden panes of other workspaces too), so heal(), reload() and
+ * Ctrl+Shift+R all get the same dead atlas back: the consoles show cell
+ * backgrounds and the cursor but no text, for good. Only a fresh page fixes
+ * it, so main reloads the window on a GPU crash (RendererRecovery.onGpuGone)
+ * and Reload window (Ctrl+Shift+F5) does it by hand; the ptys live in main and
+ * the panes reattach.
+ *
  * Browsers also cap live WebGL contexts (~16 in Chromium) and evict the oldest,
  * which silently drops a running terminal to the DOM renderer (garbles +
  * duplicates lines). The opt-in WebGL path therefore still caps itself at

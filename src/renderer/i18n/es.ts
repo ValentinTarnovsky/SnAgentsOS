@@ -532,6 +532,7 @@ export const es: Record<keyof typeof en, string> = {
   'keys.maximizePane': 'Maximizar consola',
   'keys.minimizePane': 'Minimizar consola',
   'keys.redrawPane': 'Redibujar consola',
+  'keys.reloadWindow': 'Recargar ventana (las consolas siguen)',
   // Navegacion de agentes (E5-FR-15..20, E4-FR-10/11)
   'keys.nextWaiting': 'Siguiente agente que te espera',
   'keys.reopenClosedPane': 'Reabrir consola cerrada',
@@ -884,6 +885,8 @@ export const es: Record<keyof typeof en, string> = {
   'pane.close': 'Cerrar',
   'pane.restart': 'Reiniciar consola',
   'pane.redraw': 'Redibujar',
+  'pane.reloadWindow': 'Recargar ventana',
+  'pane.reloadWindowHint': 'Todas las consolas siguen corriendo',
   'pane.copyLastOutput': 'Copiar salida del último comando',
   'pane.clearSavedHistory': 'Borrar historial guardado',
   'pane.restartClean': 'Reiniciar limpio',
@@ -1461,7 +1464,7 @@ export const es: Record<keyof typeof en, string> = {
     'Mantené todo el output como una terminal normal. Desactivalo para limitar las líneas.',
   'settings.renderer': 'Motor de render de la terminal',
   'settings.rendererHint':
-    'Canvas (por defecto) no puede mostrar texto corrupto despues de suspender/reanudar o un fallo de GPU. WebGL es mas rapido con muchas consolas activas pero puede corromperse tras un reinicio de GPU; si pasa, usa Redibujar (Ctrl+Shift+R). Se aplica a las consolas nuevas o reiniciadas.',
+    'Canvas (por defecto) no puede mostrar texto corrupto despues de suspender/reanudar o un fallo de GPU. WebGL es mas rapido con muchas consolas activas pero puede corromperse tras un reinicio de GPU; si pasa, usa Redibujar (Ctrl+Shift+R). Si se cae el proceso gráfico, la app recarga la ventana sola, y Recargar ventana (Ctrl+Shift+F5) lo hace a mano; las consolas siguen corriendo. Se aplica a las consolas nuevas o reiniciadas.',
   'settings.rendererCanvas': 'Canvas (recomendado, estable)',
   'settings.rendererWebgl': 'WebGL (mas rapido, puede corromperse tras reinicio de GPU)',
   'settings.selectionOverride': 'La seleccion de texto gana a la captura de mouse de la app',
@@ -1613,6 +1616,7 @@ export const es: Record<keyof typeof en, string> = {
   'crash.recovered.bodyNone': 'No había consolas en ejecución.',
   'crash.recovered.bodyOne': 'Tu consola sigue viva.',
   'crash.recovered.bodyMany': 'Tus {n} consolas siguen vivas.',
+  'crash.gpuReloaded.title': 'Se reinició el proceso gráfico y {app} recargó la ventana.',
 
   // Preset editor
   'preset.name': 'Nombre',

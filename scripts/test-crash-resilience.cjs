@@ -147,6 +147,49 @@ async function main() {
       st.quitting = true; const before = st.boxes.length; rec.onUnresponsive(win)
       check(st.boxes.length === before, 'no hang dialog during the quit')
     }
+    // App 2.16.1: a GPU process crash reloads the window (the shared Canvas glyph atlas no console redraw can renew).
+    {
+      const { GPU_RELOAD_DELAY_MS, MAX_GPU_RELOADS, GPU_RELOAD_WINDOW_MS } = load('src/main/crash/RecoveryBreaker.ts')
+      check(GPU_RELOAD_DELAY_MS === 1000 && MAX_GPU_RELOADS === 2 && GPU_RELOAD_WINDOW_MS === 600000, 'GPU reloads: after 1 s, at most 2 in 10 minutes')
+      const { st, win, rec, runTimers } = mk()
+      check(rec.onGpuGone(win, { reason: 'crashed', exitCode: -1073741819 }) === 'reload', 'a GPU crash: main reloads the window')
+      check(st.writes.length === 1 && st.writes[0].kind === 'gpu-process-gone' && st.writes[0].reason === 'crashed' && st.writes[0].exitCode === -1073741819, 'it is recorded as gpu-process-gone with its reason and exit code')
+      check(st.reloads === 0 && st.timers.length === 1 && st.timers[0].ms === 1000, 'the reload waits a beat for the new GPU process')
+      check(rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }) === 'reload' && st.timers.length === 1 && st.writes.length === 2, 'a second GPU crash before it: recorded, one reload only')
+      runTimers()
+      check(st.reloads === 1, 'the window reloads once')
+      const info = rec.takeRecovery()
+      check(info && info.gpu === true && info.reason === 'crashed' && info.consoles === 3 && info.autoReloadsInWindow === 1, 'the recovery card says it was the GPU, with the live consoles')
+      check(rec.breaker.canRecover(st.now) && rec.breaker.countInWindow(st.now) === 0, 'the renderer breaker is untouched')
+      st.now += 60_000; rec.onGpuGone(win, { reason: 'killed', exitCode: 1 }); runTimers()
+      check(st.reloads === 2, 'a second GPU crash a minute later reloads again')
+      st.now += 60_000
+      check(rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }) === 'heal' && st.timers.length === 0 && st.reloads === 2, 'a third inside 10 minutes: no reload, the renderer heals as before')
+      check(st.writes.filter(w => w.kind === 'gpu-process-gone').length === 4, 'still recorded')
+      st.now += 10 * 60_000
+      check(rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }) === 'reload', 'the 10 minute window rolls')
+      runTimers()
+      rec.gpuBreaker.record(st.now); rec.manualReload(win)
+      check(rec.gpuBreaker.canRecover(st.now) && rec.gpuBreaker.countInWindow(st.now) === 0, 'a manual reload resets the GPU breaker too')
+    }
+    {
+      const { st, win, rec, runTimers } = mk()
+      check(rec.onGpuGone(win, { reason: 'clean-exit', exitCode: 0 }) === 'heal' && st.writes.length === 0, 'a clean GPU exit: no record, no reload')
+      st.quitting = true
+      check(rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }) === 'heal' && st.writes.length === 0 && st.timers.length === 0, 'while quitting: nothing')
+      st.quitting = false; st.bypass = true
+      check(rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }) === 'heal' && st.timers.length === 0, 'during an update quit: nothing')
+      st.bypass = false; st.relaunch = true
+      check(rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }) === 'heal' && st.writes.length === 1 && st.timers.length === 0, 'a pending update relaunch: recorded, no reload')
+      st.relaunch = false
+      rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }); st.quitting = true; runTimers()
+      check(st.reloads === 0 && rec.takeRecovery() === null, 'a quit that starts during the delay cancels the GPU reload and its card')
+      st.quitting = false
+      rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }); st.crashed = true; runTimers()
+      check(st.reloads === 0, 'a renderer that died with the GPU is left to its own crash path')
+      st.crashed = false; st.destroyed = true
+      check(rec.onGpuGone(win, { reason: 'crashed', exitCode: 1 }) === 'heal', 'a destroyed window: nothing to reload')
+    }
     {
       const { st, win, rec } = mk()
       st.crashed = true; rec.ensureAlive(win)

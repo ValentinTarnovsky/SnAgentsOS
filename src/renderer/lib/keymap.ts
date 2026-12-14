@@ -14,6 +14,8 @@ export type ActionId =
   | 'maximizePane'
   | 'minimizePane'
   | 'redrawPane'
+  // Reload the window, the consoles keep running (app 2.16.1; CONTRATOS "Atajos").
+  | 'reloadWindow'
   // Agent navigation (E5-FR-17/18, CONTRATOS "Atajos" per D8).
   | 'nextWaiting'
   | 'reopenClosedPane'
@@ -64,6 +66,8 @@ export const KEY_ACTIONS: KeyAction[] = [
   { id: 'maximizePane', labelKey: 'keys.maximizePane', defaultAccel: 'Ctrl+Shift+Space' },
   { id: 'minimizePane', labelKey: 'keys.minimizePane', defaultAccel: 'Ctrl+Shift+Down' },
   { id: 'redrawPane', labelKey: 'keys.redrawPane', defaultAccel: 'Ctrl+Shift+R' },
+  // F5 is the browser's reload; Ctrl+Shift keeps a plain F5 reaching the console.
+  { id: 'reloadWindow', labelKey: 'keys.reloadWindow', defaultAccel: 'Ctrl+Shift+F5' },
   // Ctrl+J alone is a newline in Claude, hence Shift. Ctrl+Alt+arrows can clash
   // with AltGr layouts or GPU rotation hotkeys: remappable like the rest.
   { id: 'nextWaiting', labelKey: 'keys.nextWaiting', defaultAccel: 'Ctrl+Shift+J' },
