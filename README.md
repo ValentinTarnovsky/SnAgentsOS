@@ -24,7 +24,7 @@ Run Claude Code, Codex and plain shells side by side in a tiling mosaic, see at 
 
 <p align="center"><sub>One workspace, four consoles: a Claude Code agent writing a rate limiter, another one that finished the tests, Codex reviewing the billing code and a PowerShell running the suite.</sub></p>
 
-> **Status:** `v2.16.0`, stable. Upgrading from a 1.x version? Your data moves over by itself, see [Upgrading from 1.x](#upgrading-from-1x). Built in public as a VibeCoding showcase, open source under MIT.
+> **Status:** `v2.16.1`, stable. Upgrading from a 1.x version? Your data moves over by itself, see [Upgrading from 1.x](#upgrading-from-1x). Built in public as a VibeCoding showcase, open source under MIT.
 
 ## Why SnAgentsOS
 

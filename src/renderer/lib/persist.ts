@@ -40,6 +40,16 @@ export function snapshotConfig(): ConfigFile {
 }
 
 /**
+ * Recargar ventana (app 2.16.1): the config is saved first (the persistence debounce would lose the last change),
+ * then main reloads the window (`app:reload`, manualReload). The consoles keep running and reattach (E4-FR-36):
+ * the way out of consoles a GPU crash left blank, where a console's own Redraw cannot help.
+ */
+export function reloadWindow(): void {
+  if (useAppStore.getState().hydrated) window.snApi.config.save(snapshotConfig())
+  window.snApi.app.reload()
+}
+
+/**
  * Debounced persistence: writes the full config blob whenever a persisted
  * slice changes by reference, but only after hydration (so we never overwrite
  * saved data with the initial empty state). Returns an unsubscribe function.

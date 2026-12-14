@@ -10,6 +10,14 @@ export const MAX_AUTO_RELOADS = 2
 export const RELOAD_WINDOW_MS = 60_000
 /** Delay between render-process-gone and the reload. */
 export const AUTO_RELOAD_DELAY_MS = 300
+/**
+ * App 2.16.1: reloads after a GPU process crash, apart from the renderer's: at most 2 inside 10 minutes (Chromium
+ * itself gives up on the GPU after a few crashes in a row, and a reload never cures a GPU that keeps dying).
+ */
+export const MAX_GPU_RELOADS = 2
+export const GPU_RELOAD_WINDOW_MS = 10 * 60_000
+/** The GPU process is relaunched by Chromium: the reload waits a beat so the new page builds against it. */
+export const GPU_RELOAD_DELAY_MS = 1_000
 
 export class RecoveryBreaker {
   private attempts: number[] = []

@@ -4,6 +4,7 @@ import { useAgentStore } from './agentStore'
 import { ctrlDigit, eventToAccel, isEditableTarget, resolveKeymap, SKIP_IN_EDITABLE, type ActionId } from './keymap'
 import { focusPane, getFocusedPane } from './focus'
 import { redrawPane } from './redrawRegistry'
+import { reloadWindow } from './persist'
 import { promptNav } from './shellMarksRegistry'
 import { liveSidebarOrder } from './sidebarOrder'
 import { reopenClosedConsole } from './agentLaunch'
@@ -172,6 +173,9 @@ function runAction(id: ActionId): void {
       if (pane) redrawPane(pane)
       break
     }
+    case 'reloadWindow':
+      reloadWindow()
+      break
     case 'promptPrev':
     case 'promptNext': {
       // E6-FR-27: the focused pane's prompt marks; without marks nothing moves.

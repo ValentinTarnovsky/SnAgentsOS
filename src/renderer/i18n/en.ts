@@ -530,6 +530,7 @@ export const en = {
   'keys.maximizePane': 'Maximize console',
   'keys.minimizePane': 'Minimize console',
   'keys.redrawPane': 'Redraw console',
+  'keys.reloadWindow': 'Reload window (consoles keep running)',
   // Agent navigation (E5-FR-15..20, E4-FR-10/11)
   'keys.nextWaiting': 'Next agent waiting for you',
   'keys.reopenClosedPane': 'Reopen closed console',
@@ -882,6 +883,8 @@ export const en = {
   'pane.close': 'Close',
   'pane.restart': 'Restart console',
   'pane.redraw': 'Redraw',
+  'pane.reloadWindow': 'Reload window',
+  'pane.reloadWindowHint': 'Every console keeps running',
   'pane.copyLastOutput': 'Copy last command output',
   'pane.clearSavedHistory': 'Clear saved history',
   'pane.restartClean': 'Restart clean',
@@ -1459,7 +1462,7 @@ export const en = {
     'Keep all output like a normal terminal. Turn off to cap the number of lines.',
   'settings.renderer': 'Terminal renderer',
   'settings.rendererHint':
-    'Canvas (default) cannot show garbled text after sleep/resume or a GPU glitch. WebGL is faster with many busy panes but can garble after a GPU reset; if it does, use Redraw (Ctrl+Shift+R). Applies to newly opened or relaunched consoles.',
+    'Canvas (default) cannot show garbled text after sleep/resume or a GPU glitch. WebGL is faster with many busy panes but can garble after a GPU reset; if it does, use Redraw (Ctrl+Shift+R). If the graphics process crashes the app reloads the window by itself, and Reload window (Ctrl+Shift+F5) does it by hand; the consoles keep running. Applies to newly opened or relaunched consoles.',
   'settings.rendererCanvas': 'Canvas (recommended, stable)',
   'settings.rendererWebgl': 'WebGL (faster, may garble after GPU reset)',
   'settings.selectionOverride': 'Text selection wins over app mouse capture',
@@ -1611,6 +1614,7 @@ export const en = {
   'crash.recovered.bodyNone': 'No consoles were running.',
   'crash.recovered.bodyOne': 'Your console is still alive.',
   'crash.recovered.bodyMany': 'Your {n} consoles are still alive.',
+  'crash.gpuReloaded.title': 'The graphics process restarted, so {app} reloaded the window.',
 
   // Preset editor
   'preset.name': 'Name',

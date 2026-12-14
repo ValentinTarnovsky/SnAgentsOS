@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AppWindow, ArchiveRestore, BellRing, Bot, FileDiff, FolderTree, GitBranch, LayoutDashboard, ListPlus, Megaphone, MessageSquare, NotebookPen, Palette, PanelLeft, Plus, Search, Settings, Type, UserPlus, Users } from 'lucide-react'
+import { AppWindow, ArchiveRestore, BellRing, Bot, FileDiff, FolderTree, GitBranch, LayoutDashboard, ListPlus, Megaphone, MessageSquare, NotebookPen, Palette, PanelLeft, Plus, RefreshCw, Search, Settings, Type, UserPlus, Users } from 'lucide-react'
 import { labOn } from '@shared/labs'
 import { formatAgeShort } from '@shared/agents'
 import { visiblePaneIds } from '@shared/status'
@@ -16,6 +16,7 @@ import { formatAccel, resolveKeymap, type ActionId } from '@/lib/keymap'
 import { getFocusedPane } from '@/lib/focus'
 import { revealPane } from '@/lib/revealPane'
 import { goToNextWaiting } from '@/lib/useGlobalKeys'
+import { reloadWindow } from '@/lib/persist'
 import { agentTitle, allAgents, isNoticeOnly, navInputFrom, needsYouEntries, paletteWaiting, type AgentEntry } from '@/lib/agentNav'
 import { needsYouPhrase } from '@/lib/statusSignals'
 import { rankList, rankMatch } from '@shared/fuzzyRank'
@@ -146,6 +147,7 @@ export function CommandPalette() {
       { id: 'new-ws', label: t('sidebar.newWorkspace'), hint: t('palette.general'), icon: Plus, action: 'newWorkspace', run: () => setWizardOpen(true) },
       { id: 'settings', label: t('sidebar.settings'), hint: t('palette.general'), icon: Settings, action: 'openSettings', run: () => setSettingsOpen(true) },
       { id: 'toggle-sidebar', label: t('palette.toggleSidebar'), hint: t('palette.general'), icon: PanelLeft, action: 'toggleSidebar', run: () => toggleSidebar() },
+      { id: 'reload-window', label: t('keys.reloadWindow'), hint: t('palette.general'), icon: RefreshCw, action: 'reloadWindow', run: () => reloadWindow() },
       { id: 'next-waiting', label: t('keys.nextWaiting'), hint: t('palette.console'), icon: BellRing, action: 'nextWaiting', run: () => void goToNextWaiting() },
       // E5-FR-27: the agents board over the workspace area.
       { id: 'agents-board', label: t('agents.board.toggle'), hint: t('palette.general'), icon: LayoutDashboard, action: 'agentsBoard', run: () => useAgentStore.getState().setView('board') },

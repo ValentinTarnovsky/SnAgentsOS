@@ -12,7 +12,15 @@ import { dirExists } from '../dirExists'
  * OS login-item integration. No-op on the portable build because the executable
  * path is not stable there (registering it would point at a transient location).
  */
-export function registerSystemIpc(getSender: () => WebContents | null, openRequests?: OpenRequestQueue): void {
+export function registerSystemIpc(
+  getSender: () => WebContents | null,
+  openRequests?: OpenRequestQueue,
+  /**
+   * App 2.16.1: a GPU process crash, before the display-recovered heal. True when main reloads the window for it
+   * (RendererRecovery.onGpuGone): the renderer then needs no heal.
+   */
+  onGpuGone?: (details: { reason: string; exitCode: number }) => boolean,
+): void {
   ipcMain.handle(CH.SYSTEM_SET_LOGIN_ITEM, (_e, enabled: boolean): void => {
     if (isPortable()) return
     app.setLoginItemSettings({ openAtLogin: Boolean(enabled) })
@@ -53,7 +61,9 @@ export function registerSystemIpc(getSender: () => WebContents | null, openReque
   powerMonitor.on('resume', notifyDisplayRecovered)
   powerMonitor.on('unlock-screen', notifyDisplayRecovered)
   app.on('child-process-gone', (_e, details) => {
-    if (details.type === 'GPU') notifyDisplayRecovered()
+    if (details.type !== 'GPU') return
+    if (onGpuGone?.({ reason: details.reason, exitCode: details.exitCode })) return
+    notifyDisplayRecovered()
   })
   screen.on('display-metrics-changed', notifyDisplayRecovered)
 }

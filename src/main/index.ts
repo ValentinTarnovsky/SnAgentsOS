@@ -687,7 +687,10 @@ async function bootstrap(): Promise<void> {
   wirePowerShutdown(powerMonitor, persistScrollbackForShutdown)
   registerWindowIpc(() => mainWindow)
   registerNotesWindowIpc(notesWindows)
-  registerSystemIpc(() => mainWindow?.webContents ?? null, openRequests)
+  registerSystemIpc(() => mainWindow?.webContents ?? null, openRequests, (details) => {
+    const win = mainWindow
+    return !!win && !win.isDestroyed() && rendererRecovery.onGpuGone(win, details) === 'reload'
+  })
   void handleOpenArgv(process.argv, process.cwd(), 'argv')
   registerUpdateIpc({
     getSender: () => mainWindow?.webContents ?? null,

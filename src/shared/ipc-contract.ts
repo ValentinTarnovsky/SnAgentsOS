@@ -145,6 +145,8 @@ export interface RecoveryInfo {
   /** Live consoles when the renderer takes it (after its reconcile). */
   consoles: number
   autoReloadsInWindow: number
+  /** App 2.16.1: main reloaded the window because the GPU process crashed, not the renderer. */
+  gpu?: true
 }
 
 /** What the renderer adds to `app:diagnostics` (counts only, never contents). */
@@ -160,7 +162,7 @@ export interface RendererDiagnostics {
 /** One JSON file under dataDir()/crashes (last 20 kept, <= 16KB each, never uploaded). */
 export interface CrashRecord {
   id: string
-  kind: 'render-process-gone' | 'render-error' | 'unresponsive'
+  kind: 'render-process-gone' | 'render-error' | 'unresponsive' | 'gpu-process-gone'
   at: number
   version: string
   reason?: string

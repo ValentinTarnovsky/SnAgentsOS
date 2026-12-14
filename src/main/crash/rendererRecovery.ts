@@ -3,7 +3,7 @@ import { RenderErrorThrottle, renderErrorKey } from '@shared/renderErrorThrottle
 import type { MainKey } from '../i18n'
 import type { CrashStore } from './crashStore'
 import { parseRenderErrorReport } from './crashStore'
-import { AUTO_RELOAD_DELAY_MS, decideRecovery, RecoveryBreaker, shouldAutoReload } from './RecoveryBreaker'
+import { AUTO_RELOAD_DELAY_MS, decideRecovery, GPU_RELOAD_DELAY_MS, GPU_RELOAD_WINDOW_MS, MAX_GPU_RELOADS, RecoveryBreaker, shouldAutoReload } from './RecoveryBreaker'
 
 /** The slice of a BrowserWindow the recovery needs (a fake in the suite). */
 export interface RecoveryWindow {
@@ -46,7 +46,11 @@ export interface RecoveryDeps {
   now?: () => number
   setTimer?: (fn: () => void, ms: number) => unknown
   breaker?: RecoveryBreaker
+  gpuBreaker?: RecoveryBreaker
 }
+
+/** What main did about a GPU process crash: reload the window, or leave it to the renderer's own heal. */
+export type GpuGoneOutcome = 'reload' | 'heal'
 
 const MAIN_ERRORS_MAX = 10
 
@@ -58,6 +62,10 @@ const MAIN_ERRORS_MAX = 10
  */
 export class RendererRecovery {
   readonly breaker: RecoveryBreaker
+  /** App 2.16.1: the reloads after a GPU process crash (MAX_GPU_RELOADS inside GPU_RELOAD_WINDOW_MS). */
+  readonly gpuBreaker: RecoveryBreaker
+  /** A GPU reload is scheduled: a burst of GPU crashes reloads once. */
+  private gpuReloadPending = false
   private lastRecovery: Omit<RecoveryInfo, 'consoles'> | null = null
   private breakerOpen = false
   private hangAbort: AbortController | null = null
@@ -70,6 +78,7 @@ export class RendererRecovery {
 
   constructor(private readonly deps: RecoveryDeps) {
     this.breaker = deps.breaker ?? new RecoveryBreaker()
+    this.gpuBreaker = deps.gpuBreaker ?? new RecoveryBreaker(MAX_GPU_RELOADS, GPU_RELOAD_WINDOW_MS)
     this.now = deps.now ?? Date.now
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
   }
@@ -116,6 +125,34 @@ export class RendererRecovery {
     } else if (decision === 'dialog') {
       void this.breakerDialog(win)
     }
+  }
+
+  /**
+   * app 'child-process-gone' of the GPU process (app 2.16.1). The renderer outlives it, but the 2D canvases of its
+   * terminals may not: xterm's Canvas renderer keeps one glyph atlas per config in a module cache that every
+   * terminal shares (the hidden panes of other workspaces too), so a terminal's own redraw asks for the same dead
+   * atlas again and the consoles stay blank (only cell backgrounds and the cursor draw). A reload builds every
+   * canvas anew and the consoles reattach to their live ptys (E4-FR-36), so main reloads the window, after a beat
+   * for Chromium to relaunch the GPU process, with the guards of a renderer crash and a breaker of its own. Past
+   * the breaker, or under a guard, the renderer only gets the old display-recovered heal ('heal').
+   */
+  onGpuGone(win: RecoveryWindow, details: { reason: string; exitCode: number }): GpuGoneOutcome {
+    if (details.reason === 'clean-exit' || this.deps.isQuitting() || this.deps.bypassCloseGuards()) return 'heal'
+    const now = this.now()
+    this.deps.crashes.write({ kind: 'gpu-process-gone', at: now, reason: details.reason, exitCode: details.exitCode })
+    if (this.gpuReloadPending) return 'reload'
+    if (!this.guards(win, details.reason) || !this.gpuBreaker.canRecover(now)) return 'heal'
+    this.gpuBreaker.record(now)
+    this.gpuReloadPending = true
+    this.lastRecovery = { at: now, reason: details.reason, exitCode: details.exitCode, autoReloadsInWindow: this.gpuBreaker.countInWindow(now), gpu: true }
+    this.setTimer(() => {
+      this.gpuReloadPending = false
+      // Re-check: a quit or an update may have started meanwhile; a renderer that died with the GPU reloads on its own.
+      if (this.guards(win, details.reason) && !win.webContents.isCrashed()) win.webContents.reload()
+      // No reload of ours: its card must not show after some later one.
+      else if (this.lastRecovery?.gpu) this.lastRecovery = null
+    }, GPU_RELOAD_DELAY_MS)
+    return 'reload'
   }
 
   /** The third crash inside the window: native dialog, [Copy] loops back to it. */
@@ -208,6 +245,7 @@ export class RendererRecovery {
   /** `app:reload`, [Retry], or showing a window whose renderer is dead: resets the breaker, no card. */
   manualReload(win: RecoveryWindow): void {
     this.breaker.reset()
+    this.gpuBreaker.reset()
     this.lastRecovery = null
     if (!win.isDestroyed()) win.webContents.reload()
   }
