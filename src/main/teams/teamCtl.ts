@@ -23,6 +23,8 @@ import {
   COMMENT_TEXT_MAX,
   HIRE_TEXT_MAX,
   LEAD_THREAD,
+  PR_BODY_MAX,
+  PR_TITLE_MAX,
   REPO_ID_RE,
   TASK_BODY_MAX,
   TASK_ID_RE,
@@ -375,6 +377,9 @@ function normalize(spec: TeamToolSpec, p: Params): Params {
     case 'team.hire':
       onlyKeys(p, ['text'], spec)
       return { text: text(p, 'text', HIRE_TEXT_MAX, { required: true, label: 'the role file' }) }
+    case 'team.pr':
+      onlyKeys(p, ['title', 'text'], spec)
+      return { title: text(p, 'title', PR_TITLE_MAX, { required: true, line: true, label: 'the title' }), text: text(p, 'text', PR_BODY_MAX, { required: true, label: 'the pull request body' }) }
   }
 }
 

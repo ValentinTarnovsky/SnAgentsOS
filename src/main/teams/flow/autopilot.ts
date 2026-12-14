@@ -17,7 +17,8 @@
  *    Integrar would answer `busy`, and that run's end is a commit that asks
  *    for another pass. An integrate that failed on something passing (the base
  *    moved, the app quit, a git timeout) is tried again, within
- *    AUTOPILOT_TRIES_MAX tries of its key.
+ *    AUTOPILOT_TRIES_MAX tries of its key. App 2.16.0: for a repo that lands as a pull request, Integrar opens it
+ *    (the same pick; a push or a pull request that failed for the moment is tried again like a base that moved).
  *
  * Nothing while the team is paused. `skip` holds the keys TeamService gave up
  * on (a decide that failed, a blocked preview, AUTOPILOT_REBASE_MAX rebases in
@@ -83,10 +84,14 @@ function taskRunning(rt: Readonly<TeamRuntime>, taskId: string): boolean {
   return rt.activeRuns.some((r) => r.taskId === taskId)
 }
 
-/** The task's last integrate failed on something that passes by itself: Integrar again. */
+/**
+ * The task's last integrate failed on something that passes by itself: Integrar again. App 2.16.0: a push or a pull
+ * request GitHub refused for the moment (the network, a rate limit) too; one that needs the user (no gh, not the user's
+ * fork, an AI attribution line, a branch the fork already has) stays theirs.
+ */
 function retryable(t: TeamTask): boolean {
   const i = t.integrate
-  return !!i && i.state === 'failed' && (i.error === 'base_moved' || i.error === 'interrupted' || i.error === 'timeout')
+  return !!i && i.state === 'failed' && (i.error === 'base_moved' || i.error === 'interrupted' || i.error === 'timeout' || i.error === 'push_failed' || i.error === 'pr_failed')
 }
 
 /** Why a failed integrate goes back to the Dev; undefined for a failure the Dev cannot fix (the user's checkout, git itself). */

@@ -64,7 +64,9 @@ function loadEntry(contents) {
 }
 
 const M = loadEntry(`
-export { Integrator, createVerifyRunner, integrateHolder, mergeMessage, overwrittenFiles, preflightError, pruneLogDir, verifyEnv, VERIFY_LOG_RE, VERIFY_EXIT_DRAIN_MS, VERIFY_KILL_DRAIN_MS, INTEGRATE_LAND_TIMEOUT_MS, INTEGRATE_GIT_TIMEOUT_MS } from './src/main/teams/Integrator'
+export { Integrator, createVerifyRunner, integrateHolder, mergeMessage, overwrittenFiles, preflightError, pruneLogDir, verifyEnv, VERIFY_LOG_RE, VERIFY_EXIT_DRAIN_MS, VERIFY_KILL_DRAIN_MS, INTEGRATE_LAND_TIMEOUT_MS, INTEGRATE_GIT_TIMEOUT_MS, prBranchOf, githubRepoOfUrl } from './src/main/teams/Integrator'
+export { TaskWorktrees } from './src/main/teams/TaskWorktrees'
+export { prOfJson, createGhCli } from './src/main/teams/ghCli'
 export * as F from './src/main/teams/flow/integrate'
 export { suggestVerify, verifyCommandOk, verifyInstalls, VERIFY_COMMAND_MAX } from './src/shared/verifyDetect'
 export { createGitRunner, gitEnv, gitExitCode } from './src/main/git/gitExec'
@@ -373,6 +375,7 @@ function makeKit(name, o = {}) {
     now: () => Date.now(),
     progress: (e) => kit.events.push(e),
     log: (l) => kit.logs.push(l),
+    ...(o.gh ? { gh: o.gh } : {}),
   })
   kit.repoObj = { repoId: 'main', repoRoot: repo, baseBranch: 'main' }
   /** A task worktree from the tip of main with `edits` committed on its branch. */
@@ -1218,11 +1221,12 @@ async function serviceWorld(name, o = {}) {
     run: (args, opts) => {
       w.gitCalls.push(args.join(' '))
       const g = w.gate
-      if (g && g.match(args)) { g.hits++; return g.wait.then(() => runner.run(args, opts)) }
+      const base = o.git ?? runner
+      if (g && g.match(args)) { g.hits++; return g.wait.then(() => base.run(args, opts)) }
       // B6 review: a call made to fail as a slow or busy git would (a timeout, a transient error).
       const f = w.failGit
       if (f && f.match(args)) { f.hits = (f.hits ?? 0) + 1; return Promise.reject(f.error()) }
-      return runner.run(args, opts)
+      return base.run(args, opts)
     },
     info: (f) => runner.info(f),
     get running() { return runner.running },
@@ -1237,6 +1241,8 @@ async function serviceWorld(name, o = {}) {
     worktrees: w.wts, notice: (n) => w.notices.push(n), sendIntegrate: (e) => w.progress.push(e), platform: process.platform,
     // B6 review, second round: `w.spawnImpl` makes a verify that cannot start (spawnFailed); else the real spawn.
     spawn: (...a) => (w.spawnImpl ?? cp.spawn)(...a),
+    // App 2.16.0: a fake GitHub client for the pull request landing.
+    ...(o.gh ? { gh: o.gh } : {}),
   })
   services.push(w.svc)
   await w.svc.start(w.cfg)
@@ -1254,21 +1260,22 @@ async function serviceWorld(name, o = {}) {
   w.req = (r, origin = 'desktop') => w.svc.request({ teamId: w.teamId, ...r }, origin)
   /** A task in review/integrating with an approved final, a pending integrate approval and its worktree (edits committed). */
   w.integratingTask = async (title, edits, extra = {}) => {
-    const r = await w.req({ op: 'createTask', task: { title, assignee: 'dev' } })
+    const r = await w.req({ op: 'createTask', task: { title, assignee: 'dev', ...(extra.repoId ? { repoId: extra.repoId } : {}) } })
     assert.ok(r.ok, JSON.stringify(r))
     const id = r.task.id
     const rt = w.rt()
-    const repoObj = w.svc.repoOf(w.teamId, 'main')
+    const repoObj = w.svc.repoOf(w.teamId, extra.repoId ?? 'main')
     const made = await w.svc.taskWorktrees.ensure({ id: w.teamId, gen: rt.gen }, repoObj, w.task(id))
     assert.ok(made.ok, JSON.stringify(made))
     for (const [f, text] of Object.entries(edits)) write(path.join(made.worktree.path, f), text)
+    made.repoRoot = repoObj.repoRoot
     git(made.worktree.path, 'add', '-A')
     git(made.worktree.path, ...ID, 'commit', '-qm', `work ${id}`)
     const store = w.svc.team(w.teamId).store
     const cur = store.rt
     const n = cur.nextIds.approval
     const now = clock.now
-    const t = { ...cur.tasks.find((x) => x.id === id), state: 'review', phase: 'integrating', frozen: true, worktree: made.worktree, plan: { rev: 1, text: 'p', status: 'approved', small: false, at: now } }
+    const t = { ...cur.tasks.find((x) => x.id === id), state: 'review', phase: 'integrating', frozen: true, worktree: made.worktree, plan: { rev: 1, text: 'p', status: 'approved', small: false, at: now }, ...(extra.prText ? { prText: extra.prText } : {}) }
     const ap = (aid, kind, state, payload) => ({ id: aid, taskId: id, state, decider: 'user', createdAt: now, createdBy: { kind: 'system' }, kind, payload, ...(state !== 'pending' ? { decidedAt: now, decidedBy: USER } : {}) })
     let next = {
       ...cur,
@@ -1292,6 +1299,40 @@ async function serviceWorld(name, o = {}) {
     return r.integrationId
   }
   return w
+}
+
+// App 2.16.0, through the real TeamService: an extra repo with `repo.<id>.pr` lands as a pull request; the task is done
+// with its pr, the worktree goes by itself and the local branch stays (the review may ask for more commits).
+async function prServiceChecks() {
+  const gh = fakeGh()
+  const forkDir = path.join(TMP, 'svc-pr-fork.git')
+  git(TMP, 'init', '-q', '--bare', forkDir)
+  const w = await serviceWorld('svc-pr', { gh, git: forkRunner('https://github.com/tester/up.git', forkDir) })
+  const upRepo = makeRepo(path.join(w.dir, 'up'), {})
+  const teamMd = path.join(w.repo, '.snagentsos', 'team', 'team.md')
+  fs.writeFileSync(teamMd, fs.readFileSync(teamMd, 'utf8').replace(/^(name: .*)$/m, '$1\nrepo.up.path: ../up\nrepo.up.pr: Acme/Up\nprWriter: qa'))
+  git(w.repo, 'add', '-A')
+  git(w.repo, ...ID, 'commit', '-qm', 'pr repo')
+  const diff = await w.req({ op: 'trustDiff' })
+  const tr = await w.req({ op: 'trust', sha256: diff.trust?.sha256 })
+  check(tr.ok && w.svc.trusted(w.teamId).def.prWriter === 'qa', `the pr repo trusted (${JSON.stringify(tr).slice(0, 200)})`)
+  check(w.svc.repoOf(w.teamId, 'up')?.pr?.upstream === 'Acme/Up', 'repoOf: the up repo lands on Acme/Up')
+  const mainRefuse = await w.req({ op: 'createTask', task: { title: 'x', assignee: 'dev', repoId: 'up', isolation: 'main' } })
+  check(!mainRefuse.ok && mainRefuse.error === 'bad_request', 'a pr repo task never runs in the main checkout', mainRefuse)
+  const prText = { title: 'Fix the tab completion NPE', body: 'Fixes #12.', by: 'qa', at: 1 }
+  const { id, wt } = await w.integratingTask('PR task', { 'src/fix.txt': 'fixed\n' }, { repoId: 'up', prText })
+  const tip = git(upRepo, 'rev-parse', `refs/heads/${wt.branch}`).trim()
+  const r = await w.req({ op: 'integrate', taskId: id, expectTip: tip })
+  check(r.ok, `integrate of the pr repo task (${JSON.stringify(r)})`)
+  await w.svc.integrateIdle()
+  const t = w.task(id)
+  check(t.state === 'done' && t.integrated?.landed === 'pr' && t.pr?.url === 'https://github.com/Acme/Up/pull/7' && t.pr?.number === 7, `done with its pull request (${JSON.stringify({ state: t.state, integrated: t.integrated, pr: t.pr })})`)
+  check(gh.made.length === 1 && gh.made[0].repo === 'Acme/Up' && gh.made[0].body.title === prText.title && gh.made[0].body.body === prText.body, 'one pull request on Acme/Up with the writer text', gh.made)
+  check(!t.worktree && !fs.existsSync(wt.path), `the worktree removed by itself (${JSON.stringify(t.worktree)})`)
+  check(git(upRepo, 'rev-parse', `refs/heads/${wt.branch}`).trim() === tip, 'the local branch kept at the tip')
+  check(gitTry(forkDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${M.prBranchOf(t)}`)?.trim() === tip, 'the fork has the PR branch at the tip')
+  check(git(w.repo, 'status', '--porcelain').trim() === '', 'the main checkout untouched')
+  w.svc.dispose()
 }
 
 async function serviceChecks() {
@@ -1710,6 +1751,185 @@ async function busyGitChecks() {
   same([a, fresh, b, d].map((t) => aheadOf(t.id)), [2, 1, 1, 1], 'four integrate rows with git idle: each carries its payload.ahead (none starved by the others)')
 }
 
+
+// ---- app 2.16.0: a repo that lands as a pull request -------------------------------------------------------
+/** A gh that answers as GitHub would for the login `login` (null: logged out), recording every pull request asked. */
+function fakeGh(login = 'tester') {
+  const g = { login, made: [], mode: 'ok', found: null }
+  g.user = async () => g.login
+  g.credentialHelper = () => null
+  g.createPr = async (repo, input) => {
+    const body = JSON.parse(fs.readFileSync(input, 'utf8'))
+    g.made.push({ repo, body })
+    if (g.mode === 'exists') return { ok: false, exists: true, tail: 'Validation Failed: A pull request already exists for tester:x.' }
+    if (g.mode === 'fail') return { ok: false, exists: false, tail: 'gh: Validation Failed (HTTP 422)' }
+    return { ok: true, pr: { url: `https://github.com/${repo}/pull/7`, number: 7, draft: body.draft === true } }
+  }
+  g.findPr = async (repo, head) => (g.found ? { url: `https://github.com/${repo}/pull/${g.found}`, number: g.found, draft: false, head } : null)
+  return g
+}
+
+/**
+ * The real git runner, with origin as GitHub names it: `remote get-url` answers `originUrl` and a push to origin goes to
+ * the bare fork on disk (git expands no URL here, so the owner check reads what a real clone of the user's fork has).
+ */
+function forkRunner(originUrl, forkDir) {
+  return {
+    get running() { return runner.running },
+    info: (f) => runner.info(f),
+    run(args, opts) {
+      if (args.includes('get-url')) return Promise.resolve(`${originUrl}\n`)
+      const i = args.indexOf('push')
+      if (i >= 0) return runner.run(args.map((a, j) => (j > i && a === 'origin' ? forkDir : a)), opts)
+      return runner.run(args, opts)
+    },
+  }
+}
+
+async function prLandingChecks() {
+  // Pure helpers.
+  same([M.prBranchOf({ id: 't-12', title: 'x', prText: { title: 'Fix: the Tab-completion NPE (äöü)!', body: 'b', by: 'w', at: 1 } }), M.prBranchOf({ id: 't-3', title: '***' })], ['fix-the-tab-completion-npe-aou-12', 'change-3'], 'prBranchOf: the PR title as a slug and the task number')
+  check(M.prBranchOf({ id: 't-1', title: 'x', prText: { title: 'a'.repeat(200), body: 'b', by: 'w', at: 1 } }).length <= 51, 'prBranchOf: at most 48 characters of slug')
+  same(['https://github.com/Me/up.git', 'git@github.com:Me/up', 'ssh://git@github.com/Me/up.git/', 'https://x-token@github.com/Me/up'].map(M.githubRepoOfUrl), [{ owner: 'Me', name: 'up' }, { owner: 'Me', name: 'up' }, { owner: 'Me', name: 'up' }, { owner: 'Me', name: 'up' }], 'githubRepoOfUrl: https, scp and ssh forms')
+  check(['https://gitlab.com/Me/up', 'https://github.com.evil.io/Me/up', 'C:/repos/up', 'https://github.com/Me', 'https://github.com/Me/..'].every((u) => M.githubRepoOfUrl(u) === null), 'githubRepoOfUrl: anything that is not a github.com repo')
+  same([M.prOfJson({ html_url: 'https://github.com/a/b/pull/3', number: 3, draft: true }), M.prOfJson({ html_url: 'http://x', number: 3 }), M.prOfJson({ html_url: 'https://github.com/a/b/pull/3', number: 0 })], [{ url: 'https://github.com/a/b/pull/3', number: 3, draft: true }, null, null], 'prOfJson takes only a github.com pull request')
+  const helper = M.createGhCli({ ghBin: 'C:\\Program Files\\GitHub CLI\\gh.exe', platform: 'win32' }).credentialHelper()
+  same(helper, '!"C:/Program Files/GitHub CLI/gh.exe" auth git-credential', 'the gh credential helper: forward slashes, quoted')
+  check(M.createGhCli({ env: () => ({ PATH: '' }), platform: process.platform }).credentialHelper() === null, 'no gh in PATH: no helper')
+
+  const prText = { title: 'Fix the tab completion NPE', body: 'Fixes #12.\n\nI used Claude Code to help find and implement this change; I reviewed and tested it myself.', by: 'writer', at: 1 }
+  const setup = async (name, o = {}) => {
+    const gh = o.gh ?? fakeGh()
+    const forkDir = path.join(TMP, `${name}-fork.git`)
+    git(TMP, 'init', '-q', '--bare', forkDir)
+    const kit = makeKit(name, { gh, git: forkRunner(o.originUrl ?? 'https://github.com/tester/up.git', forkDir) })
+    const repoPr = { ...kit.repoObj, repoId: 'up', pr: { upstream: 'Acme/Up', draft: o.draft === true } }
+    return { kit, gh, forkDir, repoPr }
+  }
+  const forkHas = (forkDir, branch) => gitTry(forkDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`)?.trim() ?? null
+
+  // The happy path: preview, push, the pull request, nothing in the user's checkout.
+  {
+    const { kit, gh, forkDir, repoPr } = await setup('pr-ok', { draft: true })
+    const task = { ...(await kit.task({ 'src/fix.txt': 'fixed\n' })), prText }
+    const prev = await kit.integrator.preview(TEAM, repoPr, task, null, [])
+    const head = `tester:${M.prBranchOf(task)}`
+    check(!prev.error && prev.ahead === 1, 'pr preview: no preflight error, one commit ahead')
+    same(prev.landing, { mode: 'pr', upstream: 'Acme/Up', head, title: prText.title, draft: true }, 'pr preview: the pull request it would open')
+    const before = snap(kit.repo)
+    const res = await kit.run(task, { repo: repoPr })
+    check(res.ok && res.landed === 'pr' && res.mergeSha === kit.tip(task) && res.pr.url === 'https://github.com/Acme/Up/pull/7' && res.pr.number === 7 && res.pr.head === head && res.pr.repo === 'Acme/Up' && res.pr.base === 'main' && res.pr.draft === true, `pr landing ok (${JSON.stringify(res)})`)
+    check(forkHas(forkDir, M.prBranchOf(task)) === kit.tip(task), 'the task tip is on the fork as the PR branch')
+    same(gh.made, [{ repo: 'Acme/Up', body: { title: prText.title, body: prText.body, head, base: 'main', draft: true, maintainer_can_modify: true } }], 'gh got the pull request as JSON (maintainer edits on, from the fork)')
+    same(snap(kit.repo), before, 'the user checkout and main are byte identical (nothing merged, nothing landed)')
+    same(kit.stepsOf(`i-${task.id}`), ['preflight:running', 'preflight:ok', 'merge:skipped', 'temp:skipped', 'verify:skipped', 'push:running', 'push:ok', 'pr:running', 'pr:ok', 'land:skipped', 'cleanup:running', 'cleanup:ok'], 'the steps of a pull request landing')
+    const prEv = kit.events.find((e) => e.step === 'pr' && e.state === 'ok')
+    check(prEv.prUrl === res.pr.url && prEv.landing === 'pr', 'the pr event carries the url and landing pr')
+    cleanAfter(kit, 'pr landing', 2)
+    // Again (a retry after a lost answer): the same branch, and GitHub says the pull request exists: it is taken as is.
+    gh.mode = 'exists'
+    gh.found = 7
+    const again = await kit.run(task, { repo: repoPr, id: 'i-again' })
+    check(again.ok && again.pr.number === 7 && gh.made.length === 2, 'a retry finds the open pull request of the same head (no second one)')
+  }
+  // A GitHub refusal: the branch is on the fork, pr_failed with what gh said.
+  {
+    const { kit, gh, forkDir, repoPr } = await setup('pr-fail')
+    gh.mode = 'fail'
+    const task = { ...(await kit.task({ 'f.txt': 'x\n' })), prText }
+    const res = await kit.run(task, { repo: repoPr })
+    check(!res.ok && res.error === 'pr_failed' && res.step === 'pr' && /422/.test(res.tail) && forkHas(forkDir, M.prBranchOf(task)) !== null, 'pr_failed at step pr, the tail, the branch pushed')
+    cleanAfter(kit, 'pr_failed', 2)
+  }
+  // Refusals before anything is pushed.
+  {
+    const { kit, gh, forkDir, repoPr } = await setup('pr-refuse')
+    const plain = await kit.task({ 'a1.txt': 'x\n' })
+    const fails = async (task, want, label) => {
+      const prev = await kit.integrator.preview(TEAM, repoPr, task, null, [])
+      check('blocked' in prev.landing && prev.landing.blocked === want, `${label}: the preview is blocked ${want} (${JSON.stringify(prev.landing)})`)
+      const before = snap(kit.repo)
+      const res = await kit.run(task, { repo: repoPr, id: `i-${label}` })
+      check(!res.ok && res.error === want && res.step === 'preflight', `${label}: ${want} at preflight (${JSON.stringify(res).slice(0, 200)})`)
+      check(gh.made.length === 0 && git(forkDir, 'for-each-ref').trim() === '', `${label}: nothing pushed, no pull request`)
+      same(snap(kit.repo), before, `${label}: the checkout as it was`)
+    }
+    await fails(plain, 'pr_text_missing', 'no text')
+    await fails({ ...plain, prText: { ...prText, body: 'x\n\nGenerated with [Claude Code](https://claude.com/claude-code)' } }, 'ai_trailer', 'footer in the text')
+    const trailer = await kit.task({ 'a2.txt': 'x\n' })
+    git(trailer.worktree.path, ...ID, 'commit', '--allow-empty', '--no-verify', '-qm', 'more\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>')
+    await fails({ ...trailer, prText }, 'ai_trailer', 'trailer in a commit')
+    const merged = await kit.task({ 'a3.txt': 'x\n' })
+    git(merged.worktree.path, 'checkout', '-q', '-b', 'side', 'main')
+    git(merged.worktree.path, ...ID, 'commit', '--allow-empty', '--no-verify', '-qm', 'side')
+    git(merged.worktree.path, 'checkout', '-q', merged.worktree.branch)
+    git(merged.worktree.path, ...ID, 'merge', '--no-ff', '--no-verify', '-qm', 'merge side', 'side')
+    await fails({ ...merged, prText }, 'merge_commits', 'a merge commit')
+    const ok = { ...(await kit.task({ 'a4.txt': 'x\n' })), prText }
+    gh.login = 'someone-else'
+    await fails(ok, 'not_own_fork', 'another login')
+    gh.login = null
+    await fails(ok, 'no_gh', 'logged out')
+    const noGh = makeKit('pr-nogh', { git: forkRunner('https://github.com/tester/up.git', forkDir) })
+    const t5 = { ...(await noGh.task({ 'a5.txt': 'x\n' })), prText }
+    const r5 = await noGh.run(t5, { repo: { ...noGh.repoObj, repoId: 'up', pr: { upstream: 'Acme/Up', draft: false } } })
+    check(!r5.ok && r5.error === 'no_gh', 'no GitHub client: no_gh')
+    const other = await setup('pr-origin', { originUrl: 'https://gitlab.com/tester/up.git' })
+    const t6 = { ...(await other.kit.task({ 'a6.txt': 'x\n' })), prText }
+    const r6 = await other.kit.run(t6, { repo: other.repoPr })
+    check(!r6.ok && r6.error === 'not_own_fork', 'an origin that is not on github.com: not_own_fork')
+  }
+  // The fork already has the branch with other commits: push_rejected, never forced.
+  {
+    const { kit, gh, forkDir, repoPr } = await setup('pr-reject')
+    const task = { ...(await kit.task({ 'r.txt': 'x\n' })), prText }
+    const other = await kit.task({ 'r2.txt': 'y\n' })
+    git(kit.repo, 'push', '-q', forkDir, `${kit.tip(other)}:refs/heads/${M.prBranchOf(task)}`)
+    const res = await kit.run(task, { repo: repoPr })
+    check(!res.ok && res.error === 'push_rejected' && res.step === 'push' && gh.made.length === 0 && forkHas(forkDir, M.prBranchOf(task)) === kit.tip(other), 'push_rejected: the fork branch stays as it was, no pull request')
+  }
+  // A verify runs in a temp tree at the tip; a failure pushes nothing.
+  {
+    const { kit, gh, forkDir, repoPr } = await setup('pr-verify')
+    const task = { ...(await kit.task({ 'v.txt': 'x\n', FAIL: 'no\n' })), prText }
+    const bad = await kit.run(task, { repo: repoPr, verify: { command: `${NODE} verify.js`, timeoutMs: 20000 } })
+    check(!bad.ok && bad.error === 'verify_failed' && /boom: no/.test(bad.tail) && gh.made.length === 0 && git(forkDir, 'for-each-ref').trim() === '', 'verify_failed at the tip: nothing pushed')
+    cleanAfter(kit, 'pr verify failed', 2)
+    const good = { ...(await kit.task({ 'v2.txt': 'x\n' })), prText }
+    const res = await kit.run(good, { repo: repoPr, verify: { command: `${NODE} verify.js`, timeoutMs: 20000 } })
+    check(res.ok && res.landed === 'pr' && /verify ok/.test(res.verifyTail), 'a verify that passes at the tip, then the pull request')
+    same(kit.stepsOf(`i-${good.id}`).filter((x) => /^(temp|verify):(ok|skipped)/.test(x)), ['temp:ok', 'verify:ok'], 'temp and verify ran')
+    cleanAfter(kit, 'pr verify ok', 3)
+  }
+  // TaskWorktrees.syncPrBase: the local base follows its upstream only as a fast-forward and only where nobody has it.
+  {
+    const up = makeRepo(path.join(TMP, 'sync-upstream'))
+    const clone = path.join(TMP, 'sync-clone')
+    git(TMP, 'clone', '-q', up, clone)
+    git(clone, 'remote', 'add', 'upstream', up)
+    const tw = new M.TaskWorktrees({ worktrees: {}, git: runner, log: () => undefined })
+    const repo = { repoId: 'up', repoRoot: real(clone), baseBranch: 'main', pr: { upstream: 'Acme/Up', draft: false } }
+    write(path.join(up, 'new.txt'), 'n\n')
+    git(up, 'add', '-A')
+    git(up, ...ID, 'commit', '-qm', 'upstream moved')
+    const upTip = git(up, 'rev-parse', 'main').trim()
+    check((await tw.syncPrBase(repo)) === 'skipped' && git(clone, 'rev-parse', 'main').trim() !== upTip, 'the base checked out in the clone: not moved')
+    git(clone, 'checkout', '-q', '--detach')
+    const was = snap(clone)
+    check((await tw.syncPrBase(repo)) === 'synced' && git(clone, 'rev-parse', 'main').trim() === upTip, 'checked out nowhere: main fast-forwards to upstream')
+    same({ ...snap(clone), main: was.main }, was, 'the clone checkout itself never moved')
+    check((await tw.syncPrBase(repo)) === 'current', 'again: already current')
+    git(clone, 'update-ref', 'refs/heads/main', git(clone, ...ID, 'commit-tree', git(clone, 'rev-parse', 'main^{tree}').trim(), '-p', 'main', '-m', 'local').trim())
+    const local = git(clone, 'rev-parse', 'main').trim()
+    write(path.join(up, 'new2.txt'), 'n\n')
+    git(up, 'add', '-A')
+    git(up, ...ID, 'commit', '-qm', 'upstream moved again')
+    check((await tw.syncPrBase(repo)) === 'skipped' && git(clone, 'rev-parse', 'main').trim() === local, 'a base with its own commits (diverged): never moved')
+    git(clone, 'remote', 'remove', 'upstream')
+    check((await tw.syncPrBase(repo)) === 'skipped', 'no upstream remote: skipped')
+  }
+}
+
 async function main() {
   try {
     verifyDetectChecks()
@@ -1722,6 +1942,8 @@ async function main() {
     await serviceChecks()
     await haltChecks()
     await busyGitChecks()
+    await prLandingChecks()
+    await prServiceChecks()
     console.log(`PASS: ${checks} teams integrate checks (verifyDetect, reducers T13 T14 T15 and the load, the Integrator on real git with autocrlf false and true: ff-only, CAS update-ref, base_moved, merge_conflict, git_error, base_dirty and the untracked overwrite, base_busy, base_checked_out_elsewhere, verify failed, timeout and ok with its live tail, alreadyMerged, no_identity, no repo hook, halt, no node_modules link for an installing verify, the 10 min land, base_dirty files capped, one integrate per repo, an extra repo alongside, the log prune, the sweep, GitExecError; the verify runner: resolved at the exit plus its drain, killAll, the Windows leftovers of the dead shell killed; the service: preview, confirmVerify, integrate to done, removeWorktree, suggestedVerify, the live tree and ahead cached per tip, askRebase, Labs off mid-integrate, interrupted at load, shutdownSync and prepareInstall kill the verify, prepareInstall waits for a land, the live reads never wait on a busy git semaphore; B6 review: ignored files never replaced, verifyNote out of the tail, the probe window ends at the exit, killAll in the drain, branchLoses on a slow git, the end commit with the team not loaded; second round: the stored verifyNote, step and land mode, lastStep and lastLanding, the runner words in rebaseVerify; the checkout byte identical after every failure)`)
   } finally {
     for (const s of services) { try { s.dispose() } catch { /* already gone */ } }

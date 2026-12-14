@@ -53,6 +53,7 @@ const ISSUE_KEY: Record<DefErrorCode, MessageKey> = {
   bad_effort: 'teams.def.issue.bad_effort',
   link: 'teams.def.issue.link',
   io: 'teams.def.issue.io',
+  pr_writer: 'teams.def.issue.pr_writer',
 }
 
 /** Details main gives a `repo` problem (parseDefinition and TeamService.resolveRepos). */

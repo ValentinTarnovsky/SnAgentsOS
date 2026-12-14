@@ -154,6 +154,7 @@ const RESULTS = {
   'team.done': () => ({ approvalId: 'a-2', concluded: 'done' }),
   'team.approve': () => ({ concluded: 'approvePlan' }),
   'team.hire': () => ({ approvalId: 'a-3', concluded: 'hire' }),
+  'team.pr': () => ({ approvalId: 'a-4', concluded: 'pr' }),
 }
 
 // ---- the world: tokens, the real CtlServer and CtlHandlers, teamCtl on the fake port -------------------
@@ -549,6 +550,8 @@ async function serverChecks() {
       { role: () => port.setRun({ isolation: 'main' }), argv: ['team', 'done'], method: 'team.done', params: {} },
       { role: lead, argv: ['team', 'approve', '--plan', 't-3'], method: 'team.approve', params: { plan: 't-3' } },
       { role: lead, argv: ['team', 'hire', '--file', 'role.md'], files: { 'role.md': '---\nname: Docs\nkind: custom\n---\nEscribe docs.\n' }, method: 'team.hire', params: { text: '---\nname: Docs\nkind: custom\n---\nEscribe docs.' } },
+      // App 2.16.0: the PR writer's text (the title one line, the body from stdin).
+      { role: () => port.setRun({ roleKind: 'custom', mode: 'pr' }), argv: ['team', 'pr', '--title', '  Fix the\ttab  NPE ', '--file', '-'], stdin: '\uFEFFFixes #12.\r\n\r\nTested.\r\n', method: 'team.pr', params: { title: 'Fix the tab NPE', text: 'Fixes #12.\r\n\r\nTested.' }, out: 'pull request text sent for the final OK (a-4); this run is concluded' },
     ]
     for (const c of cases) {
       c.role()
@@ -585,6 +588,10 @@ async function serverChecks() {
       ['team.verdict', { verdict: 'maybe', text: 'x' }, /verdict must be one of approve, changes/],
       ['team.hire', { text: 'x'.repeat(M.HIRE_TEXT_MAX + 1) }, /longer than 65536/],
       ['team.approve', {}, /plan is required/],
+      ['team.pr', { text: 'x' }, /the title is required/],
+      ['team.pr', { title: 'x' }, /the pull request body is required/],
+      ['team.pr', { title: 'x'.repeat(257), text: 'y' }, /longer than 256/],
+      ['team.pr', { title: 'x', text: 'y', draft: true }, /takes no param "draft"/],
     ]
     for (const [method, params, re] of refused) {
       const r = (await raw(method, params)).json

@@ -287,6 +287,19 @@ function ApprovalRow({ teamId, approval, onDone, onStale }: { teamId: string; ap
               ) : (
                 <p className="text-xs text-text-secondary">{t('teams.approval.noSummary')}</p>
               )}
+              {/* App 2.16.0: the pull request this OK opens at Integrar, as its writer worded it. */}
+              {p.pr && (
+                <div data-need-pr={approval.id} className="flex min-w-0 flex-col gap-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] text-text-secondary">
+                    <span className="min-w-0 break-words">{t('teams.approval.prSection', { upstream: visibleName(p.pr.upstream) })}</span>
+                    {p.pr.draft && <Chip>{t('teams.approval.prDraft')}</Chip>}
+                  </div>
+                  <p className="min-w-0 break-words text-xs font-medium text-text-primary">{visibleName(p.pr.title)}</p>
+                  <div className="min-w-0 rounded-btn border border-border bg-bg-primary px-3 py-2">
+                    <Folded data-need-pr-body={approval.id} text={visibleText(p.pr.body)} markdown cut={false} />
+                  </div>
+                </div>
+              )}
               {p.stat && (
                 <div className="min-w-0 text-[11px] text-text-secondary">
                   <p className="tabular-nums">{t('teams.approval.stat', { files: p.stat.files, add: p.stat.insertions, del: p.stat.deletions })}</p>

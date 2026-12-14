@@ -60,6 +60,7 @@ import {
   type TaskPhase,
   type TaskState,
   type TeamApproval,
+  type TeamDefinition,
   type TeamCard,
   type TeamRuntime,
   type TeamTask,
@@ -124,7 +125,7 @@ function cleanUserText(v: unknown, max: number): string | null {
 }
 
 /** The run mode of a task-keyed phase (I3). */
-const PHASE_MODE: Readonly<Partial<Record<TaskPhase, RunMode>>> = { planning: 'plan', executing: 'exec', qa: 'qa' }
+const PHASE_MODE: Readonly<Partial<Record<TaskPhase, RunMode>>> = { planning: 'plan', executing: 'exec', qa: 'qa', prText: 'pr' }
 
 /** The mode the task's current pair runs for its phase agent (todo: its plan or exec, T2 / T3); undefined when none runs. */
 export function phaseModeOf(t: Pick<TeamTask, 'state' | 'phase' | 'needsPlan' | 'plan'>): RunMode | undefined {
@@ -169,6 +170,23 @@ export function qaAgentFor(rt: TeamRuntime, task: Pick<TeamTask, 'review'>): Age
   if (qas.length === 0) return null
   const sticky = task.review.qaAgentId ? qas.find((a) => a.id === task.review.qaAgentId) : undefined
   return sticky ?? qas.find((a) => a.status === 'idle' && !a.paused && !a.takeover) ?? qas[0]
+}
+
+/** App 2.16.0: a task of `repoId` lands as a pull request (its extra repo names `pr`). */
+export function landsAsPr(def: Pick<TeamDefinition, 'extraRepos'>, repoId: string): boolean {
+  return def.extraRepos.some((r) => r.id === repoId && r.pr !== undefined)
+}
+
+/**
+ * App 2.16.0, the prText phase: the PR writer of a task, an agent of the definition's `prWriter` role: the task's own
+ * (sticky), else the first idle one, else the first; null without the role or an agent of it.
+ */
+export function prAgentFor(rt: TeamRuntime, def: Pick<TeamDefinition, 'prWriter'>, task: Pick<TeamTask, 'review'>): AgentState | null {
+  if (!def.prWriter) return null
+  const writers = rt.agents.filter((a) => a.roleId === def.prWriter && a.roleKind !== 'lead' && !a.retired)
+  if (writers.length === 0) return null
+  const sticky = task.review.prAgentId ? writers.find((a) => a.id === task.review.prAgentId) : undefined
+  return sticky ?? writers.find((a) => a.status === 'idle' && !a.paused && !a.takeover) ?? writers[0]
 }
 
 // ---- hire ---------------------------------------------------------------------------------------------

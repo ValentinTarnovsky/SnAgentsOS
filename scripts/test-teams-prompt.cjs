@@ -47,6 +47,30 @@ const base = (o = {}) => ({
   qaComments: [], queued: [], unblocked: [], answeredCards: [], trigger: { reason: 'manual' }, ...o,
 })
 
+/** App 2.16.0: the PR writer's phase, the PR lines of exec and QA runs, the prText trigger and the team.pr tool. */
+function prChecks() {
+  const task = { id: 't-9', title: 'Fix NPE', body: 'Issue: https://github.com/Acme/Up/issues/12', priority: 'normal', isolation: 'worktree', needsPlan: false, blockedBy: [] }
+  const writer = { id: 'writer', name: 'Writer', kind: 'custom', instructions: 'Write PRs in first person.' }
+  const where = { repoId: 'up', cwd: 'C:\\wt\\t-9', branch: 'sn/t-x-9', base: 'main', pr: { upstream: 'Acme/Up', draft: true } }
+  const pr = P.buildRunPrompt(base({ role: writer, rules: 'reader', task, where, phase: { mode: 'pr', stat: ' src/a.java | 2 +-' }, trigger: { reason: 'prText' } })).stdin
+  check(pr.includes('Write the pull request it opens on Acme/Up (base `main`), opened as a draft') && pr.includes('`team pr --title "<the title>" --file -`') && pr.includes('CONTRIBUTING') && pr.includes('the team refuses that text'), 'pr phase: where it opens, the end tool, the project rules, no AI attribution')
+  check(pr.includes('End the run with exactly one of: `team pr`, `team ask`, `team needs`.'), 'the pr run ends with team pr (or asks)')
+  check(pr.includes('QA approved the task: write the pull request it opens.') && pr.includes('This repo lands as a pull request on Acme/Up (opened as a draft).') && pr.includes('src/a.java'), 'pr: the trigger line, the where line and the diff stat')
+  const again = P.buildRunPrompt(base({ role: writer, rules: 'reader', task, where, phase: { mode: 'pr', stat: '', previous: { title: 'Old title', body: 'Old body' } }, trigger: { reason: 'continuation' } })).stdin
+  check(again.includes('The text you gave before') && again.includes('Old title') && again.includes('Old body'), 'pr: the previous text when it writes again')
+  const ex = P.buildRunPrompt(base({ task, where, phase: { mode: 'exec' }, trigger: { reason: 'assigned' } })).stdin
+  check(ex.includes('This task becomes a pull request on Acme/Up') && ex.includes('never add a Co-Authored-By trailer'), 'exec of a pr repo task: the PR line')
+  const exResumed = P.buildRunPrompt(base({ resumed: true, task, where, phase: { mode: 'exec' }, trigger: { reason: 'changes' } })).stdin
+  check(exResumed.includes('This task becomes a pull request on Acme/Up'), 'the PR line is in section 4: a resumed session reads it too')
+  const qa = P.buildRunPrompt(base({ rules: 'reader', task, where, phase: { mode: 'qa', stat: '', round: 0, max: 3 }, trigger: { reason: 'review' } })).stdin
+  check(qa.includes('This task becomes a pull request on Acme/Up: also check'), 'qa of a pr repo task: the PR line')
+  const plain = P.buildRunPrompt(base({ task, where: { repoId: 'main', cwd: 'C:\\wt' }, phase: { mode: 'exec' }, trigger: { reason: 'assigned' } })).stdin
+  check(!plain.includes('pull request'), 'a task of a repo that merges: no pull request text')
+  const guide = T.teamToolsGuide('custom')
+  check(guide.includes('team.pr (PR runs; ends your run)') && !T.teamToolsGuide('lead').includes('team.pr'), 'the tools guide lists team.pr for the non-lead roles, in PR runs')
+  check(T.allowedFor('custom', T.teamTool('team.pr'), { mode: 'pr', hasTask: true }) && !T.allowedFor('custom', T.teamTool('team.pr'), { mode: 'exec', hasTask: true }) && !T.allowedFor('lead', T.teamTool('team.pr'), { mode: 'pr', hasTask: true }), 'allowedFor: team.pr only in a pr run, never the lead')
+}
+
 function systemChecks() {
   const a = P.systemText({ team, role: dev })
   const b = P.systemText({ team, role: dev })
@@ -474,6 +498,7 @@ function main() {
   budgetOrderChecks()
   bigBoardChecks()
   sysTextChecks()
+  prChecks()
   console.log(`PASS: ${checks} teams prompt checks (system text, free and lead stdin, resume, Codex block, wrap, bytes, queued budget, lead board, task phases, run-ending tools per run, handoff, budget order, full board, sys texts)`)
 }
 

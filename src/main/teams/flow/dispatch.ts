@@ -49,10 +49,11 @@ function raised(rt: TeamRuntime, taskId: string, why: 'depCancelled' | 'unblockL
   return rt.cards.some((c) => c.taskId === taskId && c.from.kind === 'system' && c.from.why === why && same(c.from.vars, c.createdAt))
 }
 
-/** The agent a phase of the task runs (assignee for todo and doing; its QA agent in qa); undefined in the other phases. */
+/** The agent a phase of the task runs (assignee for todo and doing; its QA agent in qa; its PR writer in prText); undefined in the other phases. */
 export function phaseAgentOf(t: Pick<TeamTask, 'state' | 'phase' | 'assignee' | 'review'>): string | undefined {
   if (t.state === 'todo' || t.phase === 'planning' || t.phase === 'executing') return t.assignee
   if (t.phase === 'qa') return t.review.qaAgentId
+  if (t.phase === 'prText') return t.review.prAgentId
   return undefined
 }
 
@@ -66,6 +67,7 @@ export function modeFits(t: Pick<TeamTask, 'state' | 'phase' | 'needsPlan' | 'pl
   if (mode === 'plan') return t.phase === 'planning'
   if (mode === 'exec') return t.phase === 'executing' && todoModeOf(t) === 'exec'
   if (mode === 'qa') return t.phase === 'qa'
+  if (mode === 'pr') return t.phase === 'prText'
   return false
 }
 

@@ -134,6 +134,7 @@ export const PHASE_KEY: Record<TaskPhase, MobileMessageKey> = {
   planApproval: 'teams.phase.planApproval',
   executing: 'teams.phase.executing',
   qa: 'teams.phase.qa',
+  prText: 'teams.phase.prText',
   userOk: 'teams.phase.userOk',
   integrating: 'teams.phase.integrating',
 }
@@ -149,6 +150,7 @@ export const MODE_KEY: Record<RunMode, MobileMessageKey> = {
   plan: 'teams.mode.plan',
   exec: 'teams.mode.exec',
   qa: 'teams.mode.qa',
+  pr: 'teams.mode.pr',
   lead: 'teams.mode.lead',
   free: 'teams.mode.free',
 }
@@ -183,6 +185,7 @@ export const CARD_WHY_KEY: Record<CardReason, MobileMessageKey> = {
   spawnFailed: 'teams.cardWhy.spawnFailed',
   cliOff: 'teams.cardWhy.cliOff',
   orphan: 'teams.cardWhy.orphan',
+  prNoText: 'teams.cardWhy.prNoText',
 }
 
 export const CARD_ACTION_KEY: Record<CardAction, MobileMessageKey> = {

@@ -169,11 +169,16 @@ function pickChecks() {
   check(takes('a-5', 'approval', none, running), 'and the row stays the autopilot\'s while it waits for that run')
   check(!takes('a-5', 'approval', new Set(['integrate:t-4']), running), 'unless it gave up on it')
   // A failure that passes by itself is tried again; one on the user's side is not.
-  for (const error of ['base_moved', 'interrupted', 'timeout']) {
+  for (const error of ['base_moved', 'interrupted', 'timeout', 'push_failed', 'pr_failed']) {
     const r = rtFixture((x) => ({ ...x, tasks: x.tasks.map((t) => (t.id === 't-7' ? { ...t, integrate: { state: 'failed', attempt: 1, error, at: NOW } } : t)) }))
     check(A.autopilotPicks(r, none).some((p) => p.kind === 'integrate' && p.key === 'integrate:t-7'), `${error}: Integrar again`)
     check(takes('a-8', 'approval', none, r), `${error}: the row stays the autopilot's`)
     check(!A.autopilotPicks(r, new Set(['integrate:t-7'])).some((p) => p.key === 'integrate:t-7'), `${error}: not once it gave up`)
+  }
+  // App 2.16.0: a pull request failure the user has to fix stays in Te necesita (no retry, no rebase).
+  for (const error of ['not_own_fork', 'ai_trailer', 'push_rejected', 'no_gh', 'merge_commits', 'pr_text_missing']) {
+    const r = rtFixture((x) => ({ ...x, tasks: x.tasks.map((t) => (t.id === 't-7' ? { ...t, integrate: { state: 'failed', attempt: 1, error, at: NOW } } : t)) }))
+    check(!A.autopilotPicks(r, none).some((p) => p.key === 'integrate:t-7' || p.key === 'rebase:t-7'), `${error}: not tried again by the autopilot`)
   }
   same(A.keyTask('integrate:t-4'), 't-4', 'keyTask of an integrate key')
   same(A.keyTask('rebase:t-12'), 't-12', 'keyTask of a rebase key')

@@ -157,6 +157,8 @@ export const CTL_METHODS: readonly CtlMethod[] = [
   'team.done',
   'team.approve',
   'team.hire',
+  // app 2.16.0: the PR writer's text.
+  'team.pr',
 ]
 
 export interface CtlRequest {

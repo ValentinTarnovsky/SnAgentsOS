@@ -29,7 +29,7 @@ import {
 const LEGAL: Readonly<Record<Exclude<TaskState, 'blocked'>, readonly TaskPhase[]>> = {
   todo: ['none'],
   doing: ['planning', 'planApproval', 'executing'],
-  review: ['qa', 'userOk', 'integrating'],
+  review: ['qa', 'prText', 'userOk', 'integrating'],
   done: ['none'],
   cancelled: ['none'],
 }
@@ -39,7 +39,7 @@ export function legalPair(state: TaskState, phase: TaskPhase): boolean {
 }
 
 /** The phase a task-keyed run mode requires (I3). */
-const MODE_PHASE: Readonly<Partial<Record<Run['mode'], TaskPhase>>> = { plan: 'planning', exec: 'executing', qa: 'qa' }
+const MODE_PHASE: Readonly<Partial<Record<Run['mode'], TaskPhase>>> = { plan: 'planning', exec: 'executing', qa: 'qa', pr: 'prText' }
 
 function idNum(id: string, re: RegExp): number | null {
   if (!re.test(id)) return null
@@ -161,6 +161,8 @@ export function assertInvariants(rt: TeamRuntime, def: TrustedDefinition | null,
       const qa = t.review.qaAgentId ? agents.get(t.review.qaAgentId) : undefined
       if (!qa || qa.roleKind !== 'qa') bad('I10', `${t.id} in qa without a QA agent`)
     }
+    // App 2.16.0: prText names an existing PR writer.
+    if (t.phase === 'prText' && !(t.review.prAgentId && agents.get(t.review.prAgentId))) bad('I10', `${t.id} in prText without a PR writer`)
     if (t.review.round > t.review.max) bad('I11', `${t.id} round ${t.review.round} > ${t.review.max}`)
 
     // I16 userOwned is a set of TaskField.

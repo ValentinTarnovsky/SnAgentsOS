@@ -520,11 +520,11 @@ async function serverChecks() {
     for (const method of fresh) if ((await rpcRaw(endpoint, { token: master, body: { v: 1, method, params: {} } })).json.ok) passed.push(method)
     check(passed.length === fresh.length && fresh.every((m) => seen.some((s) => s.method === m)), 'every app 2.3.0 method (4b usage and account.* included) and 2.7.0 needs pass the server validation', passed)
     check((await rpcRaw(endpoint, { token: master, body: { v: 1, method: 'account.rm', params: {} } })).json.error.code === 'bad_request', 'an account method the protocol does not have (account.rm): bad_request')
-    // app 2.7.0 (Teams, decision 45): the 17 team.* methods (team diff and log since the B5 integration) reach the handler (its gate decides, see teamGateChecks).
+    // app 2.7.0 (Teams, decision 45): the 18 team.* methods (team diff and log since the B5 integration, team pr since app 2.16.0) reach the handler (its gate decides, see teamGateChecks).
     const K = load('src/shared/teamTools.ts')
     const teamPassed = []
     for (const method of K.TEAM_CTL_METHODS) if ((await rpcRaw(endpoint, { token: master, body: { v: 1, method, params: {} } })).json.ok) teamPassed.push(method)
-    check(K.TEAM_CTL_METHODS.length === 17 && teamPassed.length === 17 && ['team.diff', 'team.log'].every((m) => teamPassed.includes(m)), 'every team.* method of TEAM_CTL_METHODS passes the server validation', teamPassed)
+    check(K.TEAM_CTL_METHODS.length === 18 && teamPassed.length === 18 && ['team.diff', 'team.log', 'team.pr'].every((m) => teamPassed.includes(m)), 'every team.* method of TEAM_CTL_METHODS passes the server validation', teamPassed)
     check((await rpcRaw(endpoint, { token: master, body: { v: 1, method: 'team.nope', params: {} } })).json.error.code === 'bad_request', 'a team method the protocol does not have: bad_request')
   } finally {
     await server.stop()

@@ -44,6 +44,8 @@ import {
   COMMENT_TEXT_MAX,
   HIRE_TEXT_MAX,
   LEAD_THREAD,
+  PR_BODY_MAX,
+  PR_TITLE_MAX,
   REPO_ID_RE,
   TASK_BODY_MAX,
   TASK_ID_RE,
@@ -105,6 +107,8 @@ const SUBS: Partial<Record<Command, Record<string, string[]>>> = {
     done: ['file'],
     approve: ['plan'],
     hire: ['file', 'part'],
+    // App 2.16.0: the PR writer's text.
+    pr: ['file', 'title', 'part'],
   },
 }
 /** `notes` alone lists, `account` alone is `account status`; `ws` and `team` alone are usage errors. */
@@ -239,7 +243,7 @@ export interface TeamParts {
 }
 
 /** The subs that take `--part` (SUBS.team), with the cap of their whole text. */
-const PART_CAPS: Readonly<Record<string, readonly [number, string]>> = { plan: [TEAM_PLAN_MAX, 'the plan'], hire: [HIRE_TEXT_MAX, 'the role file'] }
+const PART_CAPS: Readonly<Record<string, readonly [number, string]>> = { plan: [TEAM_PLAN_MAX, 'the plan'], hire: [HIRE_TEXT_MAX, 'the role file'], pr: [PR_BODY_MAX, 'the pull request body'] }
 
 /** A `--part` call: nothing goes to the app, the part waits in the client store (run() prints it). */
 class TeamPartSaved {
@@ -720,6 +724,12 @@ async function buildTeamCall(args: ParsedArgs, io: ClientIo): Promise<RpcCall> {
       if (verdict !== 'approve' && verdict !== 'changes') throw new UsageError('team verdict needs approve or changes')
       const text = capped(needText(await fileText(pos.slice(1)), 'team verdict'), COMMENT_TEXT_MAX, 'the verdict')
       return call('team.verdict', { verdict, text })
+    }
+    case 'pr': {
+      const title = capped(flag('title'), PR_TITLE_MAX, 'the title')
+      if (title === undefined || title.trim() === '') throw new UsageError('team pr needs --title <text> (the pull request title)')
+      const text = capped(needText(await fileText(pos), 'team pr'), PR_BODY_MAX, 'the pull request body')
+      return call('team.pr', { title, text })
     }
     case 'approve': {
       none('team approve')
@@ -1298,6 +1308,7 @@ export function formatHuman(method: CtlMethod, data: unknown): string {
     case 'team.done':
     case 'team.approve':
     case 'team.hire':
+    case 'team.pr':
       return teamHuman(method, d)
   }
 }
@@ -1366,6 +1377,8 @@ function teamHuman(method: TeamCtlMethod, d: Record<string, unknown>): string {
       return `plan approved; ${CONCLUDED}`
     case 'team.hire':
       return `role proposed to the user (${word(d.approvalId)}); ${CONCLUDED}`
+    case 'team.pr':
+      return `pull request text sent for the final OK${d.approvalId ? ` (${word(d.approvalId)})` : ''}; ${CONCLUDED}`
   }
 }
 

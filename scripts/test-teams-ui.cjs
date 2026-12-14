@@ -288,13 +288,14 @@ const ACTIVE_RUN=['queued','starting','running','stopping'];
 const colOf=t=>t.state==='cancelled'?null:['todo','done','blocked'].includes(t.state)?t.state:['qa','userOk','integrating'].includes(t.phase)?'review':'doing';
 // resume and the plan live in main's runtime and the detail only; B5: the summary's review names the QA agent
 // (review.qaAgentId), as main sends it whenever the review shows (a round or the qa phase).
-const sumOf=t=>{const {body,runs,earlier,qaAgentId,resume,plan,worktree,integrate,integratedInfo,...s}=t;return{...s,...(s.review?{review:{...s.review,...(qaAgentId?{qaAgentId}:{})}}:{}),column:colOf(t)}};
+const sumOf=t=>{const {body,runs,earlier,qaAgentId,resume,plan,worktree,integrate,integratedInfo,prTarget,prInfo,...s}=t;return{...s,...(s.review?{review:{...s.review,...(qaAgentId?{qaAgentId}:{})}}:{}),column:colOf(t)}};
 const pageOf=id=>{const live=(BOARD[id]||[]).filter(t=>t.state!=='cancelled');const counts={todo:0,doing:0,review:0,done:0,blocked:0};for(const t of live)counts[colOf(t)]++;return{teamId:id,rev:1,tasks:live.map(sumOf),cursor:null,done:true,counts,cancelled:(BOARD[id]||[]).length-live.length}};
 // earlier: the cursor of the comment pages before the newest one (main counts them all in the summary, never the page).
 // B5: the task's plan and its approvals and cards (full views) come with the detail.
 const detailOf=t=>({...sumOf(t),body:t.body||'',reviewInfo:{round:t.review?t.review.round:0,max:3,...(t.qaAgentId?{qaAgentId:t.qaAgentId}:{})},comments:COMMENTS[t.id]||[],commentsCursor:t.earlier||null,commentsArchived:0,runs:t.runs||[],
  approvals:JSON.parse(JSON.stringify((APPROVALS[TA]||[]).filter(a=>a.taskId===t.id))),cards:JSON.parse(JSON.stringify((CARDS[TA]||[]).filter(c=>c.taskId===t.id))),...(t.plan?{plan:{...t.plan}}:{}),
- ...(t.worktree?{worktree:{...t.worktree}}:{}),...(t.integrate?{integrate:JSON.parse(JSON.stringify(t.integrate))}:{}),...(t.integratedInfo?{integratedInfo:{...t.integratedInfo}}:{})});
+ ...(t.worktree?{worktree:{...t.worktree}}:{}),...(t.integrate?{integrate:JSON.parse(JSON.stringify(t.integrate))}:{}),...(t.integratedInfo?{integratedInfo:{...t.integratedInfo}}:{}),
+ ...(t.prTarget?{prTarget:{...t.prTarget}}:{}),...(t.prInfo?{prInfo:{...t.prInfo}}:{})});
 const own=(t,f)=>{if(!t.userOwned.includes(f))t.userOwned=[...t.userOwned,f]};
 const findTask=r=>(BOARD[r.teamId]||[]).find(x=>x.id===r.taskId);
 const cm=(id,author,authorName,text,x)=>({id,author,authorName,kind:'comment',text,at:NOW0-60000+Number(id.slice(2))*1000,queued:false,...(x||{})});
@@ -2412,6 +2413,35 @@ app.whenReady().then(async()=>{
  v=await js("({text:smoke.text('[data-task-drawer=t-31] [data-worktree-integrated]'),branch:smoke.has('[data-task-drawer=t-31] [data-worktree-branch]'),rm:smoke.has('[data-task-drawer=t-31] [data-task-remove-worktree]'),btn:smoke.has('[data-task-drawer=t-31] [data-task-integrate]')})");
  ok(v.text==='Integrada en main · ccccccc'&&!v.branch&&!v.rm&&!v.btn,'integrated into main with its merge commit; the worktree is gone, nothing more to do',v);
  await js("document.querySelector('[data-drawer] [data-drawer-close]')?.click()");await settle(200);
+ // App 2.16.0: a task of a repo that lands as a pull request. Its need row says so and opens the dialog in PR mode
+ // (the upstream, the head, the title, the draft note, no merge or landing section); the steps push and pr; the result
+ // links the pull request on github.com, says it is a draft and that the branch stays; main removed the worktree.
+ await js("(()=>{const t=smoke.TK('t-52',{title:'Arreglar el NPE',state:'review',phase:'integrating',assignee:'dev',repoId:'up',needs:1});t.worktree={path:'C:/repos/up/.worktrees/t-aaaaaa-52',branch:'sn/t-aaaaaa-52',base:'d'.repeat(40),baseBranch:'main',exists:true,ahead:1,behind:0};t.prTarget={upstream:'Acme/Up',draft:true};smoke.BOARD[smoke.TA].push(t);smoke.APPROVALS[smoke.TA].push({id:'a-52',taskId:'t-52',state:'pending',decider:'user',requestedBy:'dev',at:Date.now(),rev:1,payload:{kind:'integrate',branch:'sn/t-aaaaaa-52',base:'main',ahead:1,pr:{upstream:'Acme/Up',draft:true}}});smoke.fake.igPrev={branch:'sn/t-aaaaaa-52',base:'main',tip:'e'.repeat(40),baseTip:'d'.repeat(40),ahead:1,behind:0,stat:{files:1,insertions:3,deletions:1,top:[{path:'src/fix.ts',add:3,del:1}]},alreadyMerged:false,verify:{},landing:{mode:'pr',upstream:'Acme/Up',head:'tester:fix-the-tab-npe-52',title:'Fix the tab NPE',draft:true},touchesDefinition:false};smoke.fake.emitNeeds(smoke.TA,'t-52')})()");
+ ok(await sameAt(3),'a pull request task waiting: 3',await js("smoke.counts(smoke.TA)"));
+ v=await js("({label:smoke.text('[data-need-integrate=t-52]'),hint:smoke.text('[data-team-need=a-52] [data-approval-body=integrate]')})");
+ ok(v.label==='Abrir el pull request...'&&v.hint.includes('La rama sn/t-aaaaaa-52 está lista para ser un pull request en Acme/Up, contra main.'),'its row: Abrir el pull request..., onto the upstream',v);
+ await js("smoke.click('[data-need-integrate=t-52]')");
+ ok(await until("smoke.has('[data-integrate-dialog=t-52] [data-integrate-preview]')",3000),'it opens the dialog on its preview');
+ v=await js("(()=>{const d='[data-integrate-dialog=t-52] ';return{title:smoke.text('#team-integrate-title'),land:smoke.attr(d+'[data-integrate-landing]','data-integrate-landing'),ltext:smoke.text(d+'[data-integrate-landing]'),prTitle:smoke.text(d+'[data-integrate-pr-title]'),draft:smoke.has(d+'[data-integrate-pr-draft]'),start:smoke.text(d+'[data-integrate-start]'),enabled:!document.querySelector(d+'[data-integrate-start]').disabled,cancel:smoke.activeIs('data-integrate-cancel')}})()");
+ ok(v.title.includes('Abrir el pull request de t-52')&&v.land==='pr'&&v.prTitle==='Fix the tab NPE'&&v.draft,'PR mode: its title, the pull request section with the title and the draft chip',v);
+ ok(v.ltext.includes('Sube la rama a tu fork como tester:fix-the-tab-npe-52 y abre el pull request en Acme/Up, contra main.')&&v.ltext.includes('Se abre como borrador')&&v.ltext.includes('Tu checkout y main no se tocan'),'where it goes, the draft note, the checkout untouched',v);
+ ok(v.start==='Abrir el pull request'&&v.enabled&&v.cancel,'Abrir el pull request, enabled; Cancel holds the focus',v);
+ await js("smoke.click('[data-integrate-dialog=t-52] [data-integrate-start]')");
+ ok(await until("smoke.attr('[data-integrate-dialog]','data-integrate-phase')==='running'",3000),'opening the pull request: running');
+ v=await js("[...document.querySelectorAll('[data-integrate-step]')].map(e=>e.dataset.integrateStep).join()");
+ ok(v==='preflight,temp,verify,push,pr,cleanup','the PR steps: no merge, no landing; push and pr',v);
+ const PR_URL='https://github.com/Acme/Up/pull/7';
+ await js("(()=>{const p=(e)=>smoke.pushIntegrate({taskId:'t-52',integrationId:"+IID+",...e});p({step:'preflight',state:'ok'});p({step:'temp',state:'skipped'});p({step:'verify',state:'skipped'});p({step:'merge',state:'skipped'});p({step:'push',state:'ok'});p({step:'pr',state:'ok',landing:'pr',prUrl:'"+PR_URL+"'});p({step:'land',state:'skipped'})})()");await settle(150);
+ ok((await js("smoke.attr('[data-integrate-dialog]','data-integrate-phase')"))==='running','opened: still running until the cleanup');
+ await js("(()=>{const t=smoke.BOARD[smoke.TA].find(y=>y.id==='t-52');const at=Date.now();t.state='done';t.phase='none';t.integrated=true;t.integratedInfo={base:'main',at,landed:'pr'};t.integrate={state:'idle',attempt:1,at};t.prInfo={url:'"+PR_URL+"',number:7,repo:'Acme/Up',head:'tester:fix-the-tab-npe-52',base:'main',draft:true,at};t.pr={url:'"+PR_URL+"',number:7,draft:true};delete t.worktree;t.rev++;smoke.APPROVALS[smoke.TA].find(y=>y.id==='a-52').state='approved';smoke.pushIntegrate({taskId:'t-52',integrationId:"+IID+",step:'cleanup',state:'ok'});smoke.fake.emitNeeds(smoke.TA,'t-52')})()");
+ ok(await until("smoke.has('[data-integrate-result=ok]')&&smoke.attr('[data-integrate-dialog]','data-integrate-phase')==='done'",3000),'the pull request is open');
+ v=await js("({url:smoke.attr('[data-integrate-result=ok]','data-integrate-pr-url'),text:smoke.text('[data-integrate-result=ok]'),link:smoke.text('[data-integrate-pr-link]'),steps:[...document.querySelectorAll('[data-integrate-step]')].map(e=>e.dataset.stepState).join(),remove:smoke.has('[data-integrate-remove]')})");
+ ok(v.url===PR_URL&&v.text.includes('Pull request abierto en Acme/Up')&&v.link==='Ver #7 en GitHub','the result: the pull request on Acme/Up with its link',v);
+ ok(v.text.includes('Es un borrador')&&v.text.includes('Su rama sn/t-aaaaaa-52 queda acá para el review.')&&!v.remove,'a draft to finish on GitHub; the branch stays; no worktree to delete (main removed it)',v);
+ ok(v.steps==='ok,skipped,skipped,ok,ok,ok','preflight, push, pr and cleanup done; no copy, no verification',v);
+ await js("smoke.click('[data-integrate-done-close]')");await settle(200);
+ ok(!(await js("smoke.has('[data-integrate-dialog]')")),'Cerrar closes it');
+ ok(await sameAt(2),'the pull request is open: its approval goes from every count, 2',await js("smoke.counts(smoke.TA)"));
  // A task blocked on a card (a prep that failed, T17): no Retomar while that card is up (its own actions resume it);
  // once the user dismissed it, the drawer says so and offers Retomar, which sends resumeTask, and its board card says
  // Retomar is in the task. An orphan card of the same task (decision 64: about a process, it blocks nothing) stays

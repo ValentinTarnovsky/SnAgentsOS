@@ -139,6 +139,12 @@ function hireBody(a: Extract<TeamApproval, { kind: 'hire' }>, trusted: TrustedDe
 /** The commits a task's branch has over its base as main last read them (TaskWorktrees.cachedLive); undefined when unknown. */
 export type AheadOf = (taskId: string) => number | undefined
 
+/** App 2.16.0: where a task of `repoId` opens its pull request (the trusted definition's repo `pr`), or undefined. */
+export function prTargetOf(trusted: TrustedDefinition | null, repoId: string): { upstream: string; draft: boolean } | undefined {
+  const r = trusted?.def.extraRepos.find((x) => x.id === repoId)
+  return r?.pr ? { upstream: r.pr, draft: r.prDraft === true } : undefined
+}
+
 /**
  * One approval (design 2.4). `light`: what the "Te necesita" count reads (teamNeedsRows needs only the id, kind,
  * state, decider, time and task), without the plan text, the hire diff or its risks: the list row, the header and
@@ -156,9 +162,13 @@ export function approvalView(rt: Readonly<TeamRuntime>, a: TeamApproval, trusted
     }
     case 'final': {
       payload = { kind: 'final', summary: a.payload.summary }
+      const task = rt.tasks.find((t) => t.id === a.taskId)
       // B5: the diff stat the task's last QA run read (RunStarter); absent when none was computed.
-      const stat = rt.tasks.find((t) => t.id === a.taskId)?.diffStat
+      const stat = task?.diffStat
       if (stat) payload.stat = { files: stat.files, insertions: stat.insertions, deletions: stat.deletions, top: stat.top.slice(0, DIFF_STAT_TOP_MAX).map((f) => ({ path: f.path, add: f.add, del: f.del })) }
+      // App 2.16.0: the pull request this OK opens at Integrar.
+      const target = task ? prTargetOf(trusted, task.repoId) : undefined
+      if (task?.prText && target && !o.light) payload.pr = { title: task.prText.title, body: task.prText.body, upstream: target.upstream, draft: target.draft }
       break
     }
     case 'hire': {
@@ -180,6 +190,10 @@ export function approvalView(rt: Readonly<TeamRuntime>, a: TeamApproval, trusted
     case 'integrate': {
       const last = rt.tasks.find((t) => t.id === a.taskId)?.integrate
       payload = { kind: 'integrate', branch: a.payload.branch, base: a.payload.base }
+      // App 2.16.0: this Integrar opens a pull request.
+      const itask = rt.tasks.find((t) => t.id === a.taskId)
+      const target = itask ? prTargetOf(trusted, itask.repoId) : undefined
+      if (target) payload.pr = target
       // B6 review, second round: where the last attempt failed and how it was landing (the row words a timeout by them).
       if (last?.error) {
         payload.lastError = last.error
@@ -678,12 +692,14 @@ export function taskSummary(rt: Readonly<TeamRuntime>, t: TeamTask, v: TaskViewC
   const blocked = blockedView(rt, t)
   if (blocked) out.blocked = blocked
   if (t.parentId) out.parentId = t.parentId
-  if (t.review.round > 0 || t.phase === 'qa') {
+  if (t.review.round > 0 || t.phase === 'qa' || t.phase === 'prText') {
     out.review = { round: t.review.round, max: t.review.max }
     if (t.review.qaAgentId) out.review.qaAgentId = t.review.qaAgentId
+    if (t.review.prAgentId) out.review.prAgentId = t.review.prAgentId
   }
   if (t.worktree) out.branch = t.worktree.branch
   if (t.integrated) out.integrated = true
+  if (t.pr) out.pr = { url: t.pr.url, number: t.pr.number, draft: t.pr.draft }
   const run = rt.activeRuns.find((r) => r.taskId === t.id)
   if (run) {
     out.run = { id: run.id, agentId: run.agentId, mode: run.mode, state: run.state }
@@ -729,6 +745,7 @@ export function taskDetail(
   const reviewInfo: TaskDetail['reviewInfo'] = { round: t.review.round, max: t.review.max }
   if (t.review.lastVerdict) reviewInfo.lastVerdict = t.review.lastVerdict
   if (t.review.qaAgentId) reviewInfo.qaAgentId = t.review.qaAgentId
+  if (t.review.prAgentId) reviewInfo.prAgentId = t.review.prAgentId
   const live = t.worktree ? v.worktree : null
   const ahead: AheadOf = (taskId) => (taskId === t.id ? live?.ahead : undefined)
   const out: TaskDetail = {
@@ -757,6 +774,11 @@ export function taskDetail(
   if (grants.length) out.grants = grants
   if (t.integrate) out.integrate = { ...t.integrate, ...(t.integrate.files ? { files: [...t.integrate.files] } : {}) }
   if (t.integrated) out.integratedInfo = { ...t.integrated }
+  // App 2.16.0: a task that lands as a pull request, its text and the pull request it opened.
+  const target = prTargetOf(v.trusted, t.repoId)
+  if (target) out.prTarget = target
+  if (t.prText) out.prText = { ...t.prText }
+  if (t.pr) out.prInfo = { ...t.pr }
   return out
 }
 

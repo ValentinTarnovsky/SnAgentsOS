@@ -4,7 +4,7 @@ import type { IntegrateError, IntegrateStep } from '@shared/teams'
 import type { IntegrateStepState, VerifyNote } from '@shared/team-protocol'
 import { useT, type MessageKey } from '@/i18n'
 import { cn } from '@/lib/cn'
-import { INTEGRATE_STEPS, VERIFY_NOTE_KEY, failedLanding, integrateErrorKey, isVerifyNote, tailLines, type FailedLanding } from '@/lib/teams/integrate'
+import { INTEGRATE_PR_STEPS, INTEGRATE_STEPS, VERIFY_NOTE_KEY, failedLanding, integrateErrorKey, isVerifyNote, tailLines, type FailedLanding } from '@/lib/teams/integrate'
 import { visibleName } from '@/lib/teams/issues'
 
 const STEP_KEY: Record<IntegrateStep, MessageKey> = {
@@ -12,9 +12,13 @@ const STEP_KEY: Record<IntegrateStep, MessageKey> = {
   temp: 'teams.integrate.step.temp',
   merge: 'teams.integrate.step.merge',
   verify: 'teams.integrate.step.verify',
+  push: 'teams.integrate.step.push',
+  pr: 'teams.integrate.step.pr',
   land: 'teams.integrate.step.land',
   cleanup: 'teams.integrate.step.cleanup',
 }
+/** App 2.16.0: the words of the steps that read otherwise when the task lands as a pull request. */
+const PR_STEP_KEY: Partial<Record<IntegrateStep, MessageKey>> = { temp: 'teams.integrate.step.tempPr', cleanup: 'teams.integrate.step.cleanupPr' }
 
 const STATE_KEY: Record<IntegrateStepState, MessageKey> = {
   pending: 'teams.integrate.stepState.pending',
@@ -91,17 +95,17 @@ export function VerifyNoteLine({ note, className }: { note: VerifyNote | undefin
  * its end), the landing on the base and the cleanup. A step main has not
  * reached yet waits.
  */
-export function IntegrateSteps({ steps, base, logTail, verifyCommand, verifyNote }: { steps: Partial<Record<IntegrateStep, IntegrateStepState>>; base: string; logTail?: string; verifyCommand?: string; verifyNote?: VerifyNote }) {
+export function IntegrateSteps({ steps, base, logTail, verifyCommand, verifyNote, pr }: { steps: Partial<Record<IntegrateStep, IntegrateStepState>>; base: string; logTail?: string; verifyCommand?: string; verifyNote?: VerifyNote; pr?: boolean }) {
   const t = useT()
   return (
-    <ol data-integrate-steps className="flex min-w-0 flex-col gap-1.5">
-      {INTEGRATE_STEPS.map((step) => {
+    <ol data-integrate-steps={pr ? 'pr' : 'merge'} className="flex min-w-0 flex-col gap-1.5">
+      {(pr ? INTEGRATE_PR_STEPS : INTEGRATE_STEPS).map((step) => {
         const state = steps[step] ?? 'pending'
         return (
           <li key={step} data-integrate-step={step} data-step-state={state} className="flex min-w-0 flex-col gap-1">
             <div className="flex min-w-0 items-center gap-2 text-xs">
               <StepGlyph state={state} />
-              <span className={cn('min-w-0 flex-1 break-words', state === 'pending' ? 'text-text-secondary' : 'text-text-primary')}>{t(STEP_KEY[step], { base: visibleName(base) })}</span>
+              <span className={cn('min-w-0 flex-1 break-words', state === 'pending' ? 'text-text-secondary' : 'text-text-primary')}>{t((pr ? PR_STEP_KEY[step] : undefined) ?? STEP_KEY[step], { base: visibleName(base) })}</span>
               <span className="shrink-0 text-[11px] text-text-secondary">{t(STATE_KEY[state])}</span>
             </div>
             {step === 'verify' && verifyCommand && state !== 'pending' && state !== 'skipped' && (

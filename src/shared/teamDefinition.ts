@@ -18,8 +18,8 @@
 import type { AgentProvider } from './types'
 import type { DefError, DefErrorCode, DefFile, DefSeverity, ExtraRepo, PermissionProfile, RoleDefinition, RoleKind, RoutineDef, TeamDefinition } from './teams'
 import {
-  GOAL_MAX, GRANTS_MAX, PERMISSION_PROFILES, REPO_ID_RE, REPO_MAIN, RESERVED_ROLE_IDS, ROLE_COUNT_MAX, ROLE_KINDS, RULES_MAX,
-  RUN_NOW_PROMPT_MAX, TASK_TITLE_MAX, TEAM_NAME_MAX,
+  GITHUB_REPO_RE, GOAL_MAX, GRANTS_MAX, PERMISSION_PROFILES, REPO_ID_RE, REPO_MAIN, RESERVED_ROLE_IDS, ROLE_COUNT_MAX, ROLE_KINDS, RULES_MAX,
+  ROLE_ID_RE, RUN_NOW_PROMPT_MAX, TASK_TITLE_MAX, TEAM_NAME_MAX,
 } from './teams'
 import { CLAUDE_EFFORTS, isClaudeModel } from './agentTune'
 import { cronMinIntervalOk, nextCron, parseCron } from './cron'
@@ -29,7 +29,8 @@ export const DEF_FILES_MAX = 64
 export const DEF_FILE_MAX_BYTES = 64 * 1024
 export const DEF_TOTAL_MAX_BYTES = 512 * 1024
 export const DEF_REL_RE = /^(?:team\.md|roles\/[a-z][a-z0-9-]{0,21}\.md|routines\/[a-z][a-z0-9-]{0,23}\.md)$/
-export const EXTRA_REPOS_MAX = 4
+/** App 2.16.0: 8 (4 before), so one team can work across a family of upstream projects. */
+export const EXTRA_REPOS_MAX = 8
 export const ROUTINES_MAX = 16
 export const ROLES_MAX = 12
 export const VERIFY_COMMAND_MAX = 300
@@ -194,7 +195,10 @@ function lineText(f: string, field: { value: string; line: number }, key: string
   return v
 }
 
-interface TeamPart { name: string; goal: string; rules: string; baseBranch?: string; verify?: string; verifyTimeoutMin: number; maxRunMinutes: number; maxConcurrent: number; leadApprovesSmallPlans: boolean; extraRepos: ExtraRepo[] }
+interface TeamPart {
+  name: string; goal: string; rules: string; baseBranch?: string; verify?: string; verifyTimeoutMin: number; maxRunMinutes: number; maxConcurrent: number; leadApprovesSmallPlans: boolean; extraRepos: ExtraRepo[]
+  prWriter?: { id: string; line: number }; aiAttribution?: false
+}
 
 function parseTeam(file: DefFile, is: Issues): TeamPart | null {
   const f = file.rel
@@ -206,14 +210,14 @@ function parseTeam(file: DefFile, is: Issues): TeamPart | null {
   const before = is.errors.length
   const out: TeamPart = { name: '', goal: '', rules: '', verifyTimeoutMin: 20, maxRunMinutes: 45, maxConcurrent: 2, leadApprovesSmallPlans: true, extraRepos: [] }
   // `refused`: a path was written but failed its check (its own error says why; no "required" on top).
-  const repos = new Map<string, { line: number; path?: string; refused?: boolean; baseBranch?: string; verify?: string }>()
+  const repos = new Map<string, { line: number; path?: string; refused?: boolean; baseBranch?: string; verify?: string; pr?: string; prDraft?: boolean }>()
   let nameSeen = false
   for (const field of fm.fields) {
     const { key, value, line } = field
     const repoKey = REPO_KEY_RE.exec(key)
     if (repoKey) {
       const [, id, prop] = repoKey
-      if (prop !== 'path' && prop !== 'baseBranch' && prop !== 'verify') {
+      if (prop !== 'path' && prop !== 'baseBranch' && prop !== 'verify' && prop !== 'pr' && prop !== 'prDraft') {
         is.err(f, line, 'unknown_key', key)
         continue
       }
@@ -234,6 +238,14 @@ function parseTeam(file: DefFile, is: Issues): TeamPart | null {
       } else if (prop === 'baseBranch') {
         if (validBranchName(value)) repo.baseBranch = value
         else is.err(f, line, 'bad_value', key)
+      } else if (prop === 'pr') {
+        // App 2.16.0: the upstream GitHub repo a task of this repo opens its pull request against.
+        if (GITHUB_REPO_RE.test(value)) repo.pr = value
+        else is.err(f, line, 'bad_value', key, 'Owner/Name')
+      } else if (prop === 'prDraft') {
+        const b = boolOf(value)
+        if (b === null) is.err(f, line, 'bad_value', key, 'true|false')
+        else repo.prDraft = b
       } else {
         const v = lineText(f, field, key, VERIFY_COMMAND_MAX, is)
         if (v) repo.verify = v
@@ -275,6 +287,19 @@ function parseTeam(file: DefFile, is: Issues): TeamPart | null {
         else out.leadApprovesSmallPlans = b
         break
       }
+      case 'prWriter':
+        // App 2.16.0: checked against the roles once they are read (parseDefinition).
+        if (value === '') break
+        if (ROLE_ID_RE.test(value)) out.prWriter = { id: value, line }
+        else is.err(f, line, 'bad_value', key)
+        break
+      case 'aiAttribution': {
+        if (value === '') break
+        const b = boolOf(value)
+        if (b === null) is.err(f, line, 'bad_value', key, 'true|false')
+        else if (!b) out.aiAttribution = false
+        break
+      }
       default:
         is.err(f, line, 'unknown_key', key)
     }
@@ -291,9 +316,15 @@ function parseTeam(file: DefFile, is: Issues): TeamPart | null {
       if (!repo.refused) is.err(f, repo.line, 'required', `repo.${id}.path`)
       continue
     }
+    if (repo.prDraft !== undefined && repo.pr === undefined) {
+      is.err(f, repo.line, 'required', `repo.${id}.pr`)
+      continue
+    }
     const extra: ExtraRepo = { id, path: repo.path }
     if (repo.baseBranch !== undefined) extra.baseBranch = repo.baseBranch
     if (repo.verify !== undefined) extra.verify = repo.verify
+    if (repo.pr !== undefined) extra.pr = repo.pr
+    if (repo.prDraft) extra.prDraft = true
     out.extraRepos.push(extra)
   }
   const bodyLines = fm.body.split('\n')
@@ -522,6 +553,16 @@ export function parseDefinition(all: readonly DefFile[]): DefinitionResult {
     if (routine) routines.push(routine)
   }
 
+  // App 2.16.0: a repo that lands as a pull request needs its writer, a role of the definition that is not the lead.
+  if (team) {
+    const w = team.prWriter
+    if (w) {
+      const role = parsed.find((p) => p.id === w.id)
+      if (!role) is.err('team.md', w.line, 'pr_writer', 'prWriter', w.id.slice(0, 64))
+      else if (role.kind === 'lead') is.err('team.md', w.line, 'pr_writer', 'prWriter', 'lead')
+    } else if (team.extraRepos.some((r) => r.pr !== undefined)) is.err('team.md', 1, 'required', 'prWriter')
+  }
+
   if (is.errors.length > 0 || !team) return { ok: false, errors: is.errors, warnings: is.warnings }
   const def: TeamDefinition = {
     name: team.name,
@@ -534,6 +575,8 @@ export function parseDefinition(all: readonly DefFile[]): DefinitionResult {
     maxConcurrent: team.maxConcurrent,
     leadApprovesSmallPlans: team.leadApprovesSmallPlans,
     extraRepos: team.extraRepos,
+    ...(team.prWriter ? { prWriter: team.prWriter.id } : {}),
+    ...(team.aiAttribution === false ? { aiAttribution: false as const } : {}),
     routines,
     roles,
   }

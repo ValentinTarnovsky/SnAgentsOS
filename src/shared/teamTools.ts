@@ -13,7 +13,7 @@ import type { Isolation, PermissionProfile, RoleKind, RunMode, TerminalTool } fr
 import { TEAM_BLOCK_ACTIONS_MAX, TEAM_BLOCK_MAX_BYTES } from './teams'
 
 export type TeamToolName = 'show' | 'tasks' | 'task.get' | 'diff' | 'log' | 'task.create' | 'task.update' | 'comment' | 'note'
-  | 'ask' | 'needs' | 'plan' | 'review' | 'verdict' | 'done' | 'approve' | 'hire'
+  | 'ask' | 'needs' | 'plan' | 'review' | 'verdict' | 'done' | 'approve' | 'hire' | 'pr'
 export type TeamCtlMethod = `team.${TeamToolName}`
 export interface TeamToolSpec {
   name: TeamToolName; method: TeamCtlMethod
@@ -70,6 +70,9 @@ export const TEAM_TOOLS: readonly TeamToolSpec[] = [
     usage: 'snaos team done [<text...>] [--file <file>|-]', summary: 'Report the task finished, with your report.' },
   { name: 'approve', method: 'team.approve', terminal: 'approvePlan', write: true, roles: ['lead'], modes: ['lead'], requires: 'smallPlan',
     usage: 'snaos team approve --plan <t-N>', summary: 'Approve a small plan you read in full (the user decides the rest).' },
+  // App 2.16.0: the PR writer's run of a task whose repo lands as a pull request.
+  { name: 'pr', method: 'team.pr', terminal: 'pr', write: true, roles: ['dev', 'qa', 'research', 'custom'], modes: ['pr'],
+    usage: 'snaos team pr --title <text> [<text...>] [--file <file>|-]', summary: 'Give the title and the Markdown body of the pull request this task opens.' },
   { name: 'hire', method: 'team.hire', terminal: 'hire', write: true, roles: ['lead'], modes: ['lead'],
     usage: 'snaos team hire --file <file>|- [--part]', summary: 'Propose a new role (a full role file: frontmatter and instructions) for the user to approve. An optional `id: <role-id>` line in the frontmatter names the role; without it the id is the slug of `name` (`QA Movil` -> `qa-movil`).' },
 ]
@@ -111,7 +114,7 @@ export function allowedFor(kind: RoleKind, spec: TeamToolSpec, ctx: { mode: RunM
   }
 }
 
-const MODE_WORD: Readonly<Record<RunMode, string>> = { plan: 'plan', exec: 'exec', qa: 'QA', lead: 'Lead', free: 'free' }
+const MODE_WORD: Readonly<Record<RunMode, string>> = { plan: 'plan', exec: 'exec', qa: 'QA', pr: 'PR', lead: 'Lead', free: 'free' }
 
 /** When a role may call a tool, as the guide says it ('' = any run of that role). */
 function whenOf(kind: RoleKind, spec: TeamToolSpec): string {
@@ -150,6 +153,7 @@ const BLOCK_PARAMS: ReadonlyArray<readonly [TeamCtlMethod, string]> = [
   ['team.done', '{text?}'],
   ['team.approve', '{plan: <task id>}'],
   ['team.hire', '{text: <the full role file; an optional `id:` frontmatter line names the role, else the slug of `name`>}'],
+  ['team.pr', '{title, text: <the Markdown body>}'],
 ]
 
 /**

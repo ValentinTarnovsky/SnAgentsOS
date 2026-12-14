@@ -394,6 +394,12 @@ export const TaskCard = memo(function TaskCard({ task, assigneeName, runName, se
           {assigneeName ?? t('teams.card.unassigned')}
         </span>
         {qa !== null && task.review && <span data-task-qa className={cn(CHIP, CHIP_NEUTRAL, 'tabular-nums')}>{t('teams.card.qaRound', { round: qa, max: task.review.max })}</span>}
+        {/* App 2.16.0: the pull request Integrar opened (the drawer links it). */}
+        {task.pr && (
+          <span data-task-pr={task.pr.number} className={cn(CHIP, CHIP_NEUTRAL, 'tabular-nums')}>
+            {t(task.pr.draft ? 'teams.card.prDraft' : 'teams.card.pr', { number: task.pr.number })}
+          </span>
+        )}
         {live && <RunSilenceChip run={live} />}
       </div>
       {blocked && (

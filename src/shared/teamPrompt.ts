@@ -88,17 +88,17 @@ export function runRulesOf(profile: PermissionProfile, mode: RunMode): 'writer' 
 }
 
 /** The tools that end a task run, in the order section 4 names them: the phase's own first, then ask and needs. */
-const END_TOOLS: readonly TeamToolName[] = ['plan', 'review', 'verdict', 'done', 'ask', 'needs']
+const END_TOOLS: readonly TeamToolName[] = ['plan', 'review', 'verdict', 'done', 'pr', 'ask', 'needs']
 
 /**
- * The run-ending tools of a task run (plan, exec, qa), exactly the ones `allowedFor` admits for its role, mode,
+ * The run-ending tools of a task run (plan, exec, qa, pr), exactly the ones `allowedFor` admits for its role, mode,
  * isolation and profile (reader = readonly), so section 4 never offers a tool the CLI would refuse: a readonly
  * role's exec run is told `team done`, a writing Dev's plan run (readonly only for its phase) never is. Empty for a
  * lead or free run (the lead contract and the free phase text say how those end).
  */
 export function endToolsOf(i: Pick<PromptInput, 'rules' | 'role' | 'phase' | 'task'>): TeamToolName[] {
   const mode = i.phase.mode
-  if (mode !== 'plan' && mode !== 'exec' && mode !== 'qa') return []
+  if (mode !== 'plan' && mode !== 'exec' && mode !== 'qa' && mode !== 'pr') return []
   const ctx = { mode, isolation: i.task?.isolation, hasTask: i.task !== undefined, profile: i.rules === 'reader' ? ('readonly' as const) : undefined }
   return END_TOOLS.filter((name) => {
     const spec = teamTool(`team.${name}`)
@@ -123,6 +123,8 @@ export type PhaseInput =
   | { mode: 'plan'; previousPlan?: { rev: number; text: string; note?: string } }
   | { mode: 'exec'; plan?: { rev: number; text: string } }
   | { mode: 'qa'; stat: string /* git diff --stat base..tip, <= 4 KB */; round: number; max: number }
+  /** App 2.16.0: the PR writer's run; `previous` is the text it gave before (a final OK sent back, a second pass). */
+  | { mode: 'pr'; stat: string /* git diff --stat base..tip, <= 4 KB */; previous?: { title: string; body: string } }
   | { mode: 'lead'; board: BoardSummary }
   | { mode: 'free'; request?: string }
 export interface PromptInput {
@@ -140,7 +142,8 @@ export interface PromptInput {
    */
   handoff?: { comments: PromptComment[] /* newest task comments, any delivery state */; lastSummary?: string }
   task?: { id: string; title: string; body: string; priority: TaskPriority; isolation: Isolation; needsPlan: boolean; blockedBy: Array<{ id: string; title: string; state: TaskState }>; parent?: { id: string; title: string } }
-  where: { repoId: string; cwd: string; branch?: string; base?: string; behindMain?: number }
+  /** `pr` (app 2.16.0): the repo lands as a pull request on `upstream` (its base is `base`). */
+  where: { repoId: string; cwd: string; branch?: string; base?: string; behindMain?: number; pr?: { upstream: string; draft: boolean } }
   phase: PhaseInput
   qaComments: PromptComment[]                      // kind 'review' comments of the task, newest last
   queued: PromptComment[]                          // every queued comment of this agent for this target
@@ -396,6 +399,8 @@ function triggerLine(reason: WakeReason): string {
       return 'There are unassigned tasks to triage.'
     case 'leadApproval':
       return 'A small plan waits for your approval.'
+    case 'prText':
+      return 'QA approved the task: write the pull request it opens.'
   }
 }
 
@@ -413,6 +418,14 @@ export const FREE_WRITER_RULES =
 const MAIN_ROOT_RULES =
   'This task works in the repository root, on the user\'s own checkout, so the commit rule above does not apply: do not commit, do not create or switch branches, and leave your changes uncommitted for the user to review.'
 export const MAIN_WRITER_RULES = `${MAIN_ROOT_RULES} When the work is done, report it with \`team done\` and a short summary of what changed.`
+
+/** App 2.16.0: the line of an exec or QA run whose task becomes a pull request (section 4, so a resumed session reads it too). */
+function prLine(pr: { upstream: string; draft: boolean }, who: 'exec' | 'qa'): string {
+  const up = oneLine(pr.upstream)
+  return who === 'exec'
+    ? `This task becomes a pull request on ${up}: follow that project's own contribution rules (CONTRIBUTING, code style, tests), keep the change focused on the task, and never add a Co-Authored-By trailer or a footer that names an AI to your commits.`
+    : `This task becomes a pull request on ${up}: also check that it follows that project's own contribution rules and that no commit carries a Co-Authored-By trailer or a footer that names an AI (\`snaos team log\`).`
+}
 
 /** A plan or a diff stat in the prompt: data, at most this many bytes (section 4 is never cut, so these are capped up front). */
 const PLAN_PROMPT_MAX_BYTES = 16 * 1024
@@ -465,6 +478,7 @@ function phaseText(p: PhaseInput, i: PromptInput, readsBack: boolean, done: bool
       // Research has no `team review` (5.3): a research role that writes reports its committed work with `team done`.
       else if (i.role.kind === 'research') lines.push('Commit your work on your branch, then report the task finished with `team done` and a short summary of what changed.')
       else lines.push('Commit your work on your branch, then send it to review with `team review` and a short summary of what changed.')
+      if (rules === 'writer' && i.where.pr) lines.push(prLine(i.where.pr, 'exec'))
       return lines.join('\n')
     }
     case 'qa': {
@@ -479,6 +493,24 @@ function phaseText(p: PhaseInput, i: PromptInput, readsBack: boolean, done: bool
         `Review the work of this task (round ${round} of ${p.max}) in your working directory, the task's branch: read the changes against the base (${diff}) and run the checks that do not change files.`,
         'End with `team verdict approve`, or `team verdict changes` with a concrete list of what to fix.',
       ]
+      if (i.where.pr) lines.push(prLine(i.where.pr, 'qa'))
+      const stat = cutWithMarker(p.stat.trim(), QA_STAT_MAX_BYTES).text
+      if (stat) lines.push('The changes (git diff --stat):', wrapUserText('comment', { author: 'git', kind: 'stat' }, stat))
+      return lines.join('\n')
+    }
+    case 'pr': {
+      // App 2.16.0: the PR writer reads the task's changes and the project's own rules, then gives the text.
+      const diff = !i.reportsByBlock
+        ? '`snaos team diff` (`--stat` first) and `snaos team log`'
+        : i.where.base ? `\`git diff ${oneLine(i.where.base)}...HEAD\` and \`git log ${oneLine(i.where.base)}..HEAD\`` : '`git diff` and `git log` against the base branch'
+      const target = i.where.pr ? `${oneLine(i.where.pr.upstream)}${i.where.base ? ` (base \`${oneLine(i.where.base)}\`)` : ''}${i.where.pr.draft ? ', opened as a draft' : ''}` : 'the upstream project'
+      const lines = [
+        `QA approved this task. Write the pull request it opens on ${target}. In your working directory, the task's branch, read the task, its changes (${diff}) and that project's own contribution rules (CONTRIBUTING and the pull request template under .github).`,
+        'The title is one line in the project\'s own style. The body is Markdown: what changes and why, how it was tested, and the issue it fixes (`Fixes #N`) when there is one, following the template when the project has one. Word it as the team rules say.',
+        'Never add a Co-Authored-By trailer that names an AI nor a "Generated with" footer: the team refuses that text.',
+        'This run changes no file. End it with `team pr --title "<the title>" --file -` and the body.',
+      ]
+      if (p.previous) lines.push('The text you gave before (write it again from the current changes):', wrapUserText('comment', { author: 'you', kind: 'pr' }, cutWithMarker(`${p.previous.title}\n\n${p.previous.body}`.trim(), PLAN_PROMPT_MAX_BYTES).text))
       const stat = cutWithMarker(p.stat.trim(), QA_STAT_MAX_BYTES).text
       if (stat) lines.push('The changes (git diff --stat):', wrapUserText('comment', { author: 'git', kind: 'stat' }, stat))
       return lines.join('\n')
@@ -582,6 +614,7 @@ export function buildRunPrompt(i: PromptInput): BuiltPrompt {
       if (w.branch) where.push(`Branch: ${w.branch}`)
       if (w.base) where.push(`Base: ${w.base}`)
       if (w.behindMain !== undefined && w.behindMain > 0) where.push(`Your branch is ${w.behindMain} commit(s) behind its base.`)
+      if (w.pr) where.push(`This repo lands as a pull request on ${oneLine(w.pr.upstream)}${w.pr.draft ? ' (opened as a draft)' : ''}.`)
       sections.push(where.join('\n'))
     } else if (goalSection) sections.push(goalSection)
     const hints = (i.hints ?? []).map((h) => h.trim()).filter(Boolean)

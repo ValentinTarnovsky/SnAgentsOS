@@ -19,7 +19,7 @@
  * read, so a Dev's rebase onto a newer base reads the same everywhere (the diff
  * stat, `team diff`, the drawer).
  */
-import type { Actor, IntegrateError, IntegrateStep, TeamApproval, TeamRuntime, TeamTask } from '@shared/teams'
+import type { Actor, IntegrateError, IntegrateStep, TaskPr, TeamApproval, TeamRuntime, TeamTask } from '@shared/teams'
 import type { VerifyNote } from '@shared/team-protocol'
 import { closeTaskNeeds, appendComment } from './tasks'
 import type { FlowCtx, FlowError, FlowResult, TeamEffect } from './types'
@@ -93,7 +93,8 @@ export function integrateStep(rt: TeamRuntime, taskId: string, attempt: number, 
 }
 
 export type IntegrateOutcome =
-  | { ok: true; mergeSha: string; base: string; landed: 'ffOnly' | 'updateRef' | 'alreadyMerged'; mergeBase?: string }
+  /** `landed: 'pr'` (app 2.16.0): the pull request it opened, which the task keeps (`task.pr`). */
+  | { ok: true; mergeSha: string; base: string; landed: 'ffOnly' | 'updateRef' | 'alreadyMerged' | 'pr'; mergeBase?: string; pr?: Omit<TaskPr, 'at'> }
   | { ok: false; error: IntegrateError; step?: IntegrateStep; files?: string[]; tail?: string; verifyNote?: VerifyNote; landing?: 'ffOnly' | 'updateRef'; mergeBase?: string }
 
 const VERIFY_NOTES: ReadonlySet<string> = new Set(Object.keys(VERIFY_NOTE_EN))
@@ -125,6 +126,7 @@ export function endIntegrate(rt: TeamRuntime, taskId: string, attempt: number, o
   }
   let t: TeamTask = { ...withBase(task, outcome.mergeBase), state: 'done', phase: 'none', stateSince: ctx.now, updatedAt: ctx.now }
   t.integrated = { mergeSha: outcome.mergeSha.toLowerCase(), base: outcome.base, at: ctx.now, landed: outcome.landed }
+  if (outcome.landed === 'pr' && outcome.pr) t.pr = { ...outcome.pr, at: ctx.now }
   delete t.integrate
   delete t.next
   delete t.cooldownUntil

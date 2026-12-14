@@ -16,7 +16,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { CheckCheck, GitBranch, GitMerge, Loader2, ShieldAlert, X } from 'lucide-react'
+import { CheckCheck, ExternalLink, GitBranch, GitMerge, GitPullRequest, Loader2, ShieldAlert, X } from 'lucide-react'
 import { labOn } from '@shared/labs'
 import type { IntegrateError, IntegrateStep } from '@shared/teams'
 import type { ApprovalView, VerifyNote } from '@shared/team-protocol'
@@ -152,6 +152,10 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
   }, [])
 
   const title = detail?.title ?? summary?.title ?? ''
+  // App 2.16.0: a task whose repo lands as a pull request opens one instead of merging.
+  const prTarget = detail?.prTarget
+  const prLanding = p && 'mode' in p.landing && p.landing.mode === 'pr' ? p.landing : undefined
+  const isPr = !!prTarget || !!prLanding
   const branch = p?.branch ?? detail?.worktree?.branch ?? detail?.branch ?? summary?.branch ?? ''
   const base = p?.base ?? detail?.worktree?.baseBranch ?? view?.baseBranch ?? ''
   const wt = detail?.worktree
@@ -197,9 +201,9 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
         className="relative z-10 flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-modal border border-border bg-card shadow-[0_20px_48px_-12px_rgba(0,0,0,0.6)] outline-none"
       >
         <div className="flex items-center gap-3 border-b border-border px-5 py-3">
-          <GitMerge size={18} className="shrink-0 text-accent-violet" />
+          {isPr ? <GitPullRequest size={18} className="shrink-0 text-accent-violet" /> : <GitMerge size={18} className="shrink-0 text-accent-violet" />}
           <h2 id="team-integrate-title" className="flex min-w-0 flex-1 items-baseline gap-2 text-sm font-semibold text-text-primary">
-            <span className="shrink-0">{t('teams.integrate.title', { id: taskId })}</span>
+            <span className="shrink-0">{t(isPr ? 'teams.integrate.titlePr' : 'teams.integrate.title', { id: taskId })}</span>
             {title && <span className="min-w-0 truncate font-normal text-text-secondary">{title}</span>}
           </h2>
           <Tooltip label={running ? t('teams.integrate.closeWait') : t('common.close')} side="bottom" className="shrink-0">
@@ -253,8 +257,8 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-text-secondary">
                   <GitBranch size={13} aria-hidden className="shrink-0" />
                   <code data-integrate-branch className={CODE}>{visibleName(p.branch)}</code>
-                  <span>{t('teams.integrate.into')}</span>
-                  <code data-integrate-base className={CODE}>{visibleName(p.base)}</code>
+                  <span>{t(isPr ? 'teams.integrate.onto' : 'teams.integrate.into')}</span>
+                  <code data-integrate-base className={CODE}>{visibleName(prTarget ? `${prTarget.upstream}:${p.base}` : p.base)}</code>
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span data-integrate-ahead={p.ahead} className={cn(CHIP, CHIP_NEUTRAL, 'tabular-nums')}>
@@ -327,7 +331,34 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
                 </section>
               )}
 
-              {!p.alreadyMerged && (
+              {!p.alreadyMerged && isPr && (
+                <section data-integrate-landing={prLanding ? 'pr' : 'blocked'} className="flex min-w-0 flex-col gap-1.5">
+                  <h3 className={SECTION}>{t('teams.integrate.section.pr')}</h3>
+                  {prLanding ? (
+                    <>
+                      <p className="break-words text-xs text-text-primary">
+                        {t('teams.integrate.pr.where', { head: visibleName(prLanding.head), upstream: visibleName(prLanding.upstream), base: visibleName(p.base) })}
+                      </p>
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className={HINT}>{t('teams.integrate.pr.title')}</span>
+                        <span data-integrate-pr-title className="min-w-0 break-words text-xs font-medium text-text-primary">{visibleName(prLanding.title)}</span>
+                        {prLanding.draft && <span data-integrate-pr-draft className={cn(CHIP, CHIP_AMBER)}>{t('teams.integrate.pr.draft')}</span>}
+                      </div>
+                      {prLanding.draft && <p className={HINT}>{t('teams.integrate.pr.draftHint')}</p>}
+                      <p className={HINT}>{t('teams.integrate.pr.untouched', { base: visibleName(p.base) })}</p>
+                    </>
+                  ) : (
+                    'blocked' in p.landing && (
+                      <>
+                        <p className="text-xs text-text-primary">{t('teams.integrate.pr.blocked')}</p>
+                        {errorView(p.landing.blocked, { step: 'preflight', name: 'landing' })}
+                      </>
+                    )
+                  )}
+                </section>
+              )}
+
+              {!p.alreadyMerged && !isPr && (
                 <section data-integrate-landing={'mode' in p.landing ? p.landing.mode : 'blocked'} className="flex min-w-0 flex-col gap-1.5">
                   <h3 className={SECTION}>{t('teams.integrate.section.land', { base: visibleName(p.base) })}</h3>
                   {'mode' in p.landing ? (
@@ -348,7 +379,7 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
                   <span className="min-w-0">{t('teams.integrate.touchesDefinition')}</span>
                 </p>
               )}
-              {!p.alreadyMerged && (
+              {!p.alreadyMerged && !isPr && (
                 <p data-integrate-noverify className={HINT}>
                   {t('teams.integrate.noVerify')}
                 </p>
@@ -364,12 +395,14 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
                   <span className="min-w-0">{t(s.integrationId || s.phase === 'starting' ? 'teams.integrate.running' : 'teams.integrate.runningOpen')}</span>
                 </p>
               )}
-              <IntegrateSteps steps={s.steps} base={base} logTail={s.logTail} verifyCommand={verifyCmd} verifyNote={s.verifyNote} />
+              <IntegrateSteps steps={s.steps} base={base} logTail={s.logTail} verifyCommand={verifyCmd} verifyNote={s.verifyNote} pr={isPr} />
             </section>
           )}
 
           {result &&
-            (result.ok ? (
+            (result.ok && result.landing === 'pr' ? (
+              <PrOpened prUrl={result.prUrl ?? detail?.prInfo?.url} number={detail?.prInfo?.number} upstream={detail?.prInfo?.repo ?? prTarget?.upstream ?? ''} draft={detail?.prInfo?.draft ?? prTarget?.draft ?? false} branch={branch} />
+            ) : result.ok ? (
               <div data-integrate-result="ok" role="status" className="flex min-w-0 flex-col gap-1 rounded-btn border border-state-done/40 bg-state-done/10 px-3 py-2">
                 <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-text-primary">
                   <CheckCheck size={16} aria-hidden className="shrink-0 text-state-done" />
@@ -435,7 +468,7 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
               </Button>
               <Button key="start" size="sm" data-integrate-start disabled={!canStart} onClick={() => void startIntegrate()}>
                 {s.busy === 'start' && <Loader2 size={16} className="animate-spin" />}
-                {t(s.busy === 'start' ? 'teams.integrate.starting' : 'teams.integrate.start')}
+                {t(s.busy === 'start' ? 'teams.integrate.starting' : isPr ? 'teams.integrate.startPr' : 'teams.integrate.start')}
               </Button>
             </>
           )}
@@ -444,7 +477,7 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
       <ConfirmDialog
         open={askRemove}
         title={t('teams.integrate.removeTitle', { id: taskId })}
-        message={t('teams.integrate.removeMsg', { branch: visibleName(branch), base: visibleName(base) })}
+        message={t(isPr ? 'teams.integrate.removeMsgPr' : 'teams.integrate.removeMsg', { branch: visibleName(branch), base: visibleName(base) })}
         confirmLabel={t('teams.integrate.removeYes')}
         cancelLabel={t('common.cancel')}
         danger
@@ -456,6 +489,29 @@ function DialogBody({ teamId, taskId }: { teamId: string; taskId: string }) {
       />
     </div>,
     document.body,
+  )
+}
+
+/** App 2.16.0: the result of a pull request landing: where it opened, its link, and the draft note. */
+function PrOpened({ prUrl, number, upstream, draft, branch }: { prUrl?: string; number?: number; upstream: string; draft: boolean; branch: string }) {
+  const t = useT()
+  const url = prUrl && /^https:\/\/github\.com\//.test(prUrl) ? prUrl : undefined
+  const n = number ?? Number(/\/pull\/(\d+)/.exec(url ?? '')?.[1] ?? NaN)
+  return (
+    <div data-integrate-result="ok" data-integrate-pr-url={url} role="status" className="flex min-w-0 flex-col gap-1 rounded-btn border border-state-done/40 bg-state-done/10 px-3 py-2">
+      <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-text-primary">
+        <CheckCheck size={16} aria-hidden className="shrink-0 text-state-done" />
+        <span className="min-w-0 break-words">{t('teams.integrate.donePr', { upstream: visibleName(upstream) })}</span>
+      </p>
+      {url && Number.isFinite(n) && (
+        <button type="button" data-integrate-pr-link onClick={() => window.snApi.system.openExternal(url)} className={cn(SMALL_BTN, SMALL_BTN_TEXT, 'w-fit')}>
+          <ExternalLink size={13} aria-hidden />
+          {t('teams.integrate.donePrLink', { number: n })}
+        </button>
+      )}
+      {draft && <p className="text-xs text-text-secondary">{t('teams.integrate.donePrDraft')}</p>}
+      {branch && <p className="text-xs text-text-secondary">{t('teams.integrate.donePrKept', { branch: visibleName(branch) })}</p>}
+    </div>
   )
 }
 
@@ -483,7 +539,11 @@ export function IntegrateNeedBody({ teamId, approval }: { teamId: string; approv
     <div data-approval-body="integrate" className="flex min-w-0 flex-col gap-2">
       <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-text-primary">
         <GitBranch size={13} className="shrink-0 text-text-secondary" aria-hidden />
-        <span className="min-w-0 break-words">{t('teams.approval.integrateHint', { branch: visibleName(p.branch), base: visibleName(p.base) })}</span>
+        <span className="min-w-0 break-words">
+          {p.pr
+            ? t('teams.approval.integratePrHint', { branch: visibleName(p.branch), upstream: visibleName(p.pr.upstream), base: visibleName(p.base) })
+            : t('teams.approval.integrateHint', { branch: visibleName(p.branch), base: visibleName(p.base) })}
+        </span>
         {/* The commits main counted when it opened the approval (absent when it could not): never git per render. */}
         {p.ahead !== undefined && p.ahead > 0 && (
           <span data-need-ahead={p.ahead} className={cn(CHIP, CHIP_NEUTRAL, 'tabular-nums')}>
@@ -494,14 +554,14 @@ export function IntegrateNeedBody({ teamId, approval }: { teamId: string; approv
       {p.lastError && isIntegrateError(p.lastError) && (
         <p data-approval-error="integrate" data-integrate-last-error={p.lastError} className="break-words text-[11px] text-state-action">
           {/* Where it failed and how it was landing, as main keeps them (B6 review, second round). */}
-          {t('teams.approval.integrateFailed')} {integrateErrorLine(p.lastError, p.lastStep, p.lastLanding, p.base, p.branch, t)}
+          {t(p.pr ? 'teams.approval.integratePrFailed' : 'teams.approval.integrateFailed')} {integrateErrorLine(p.lastError, p.lastStep, p.lastLanding, p.base, p.branch, t)}
         </p>
       )}
       {taskId && (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <button type="button" data-need-integrate={taskId} onClick={() => openIntegrate(teamId, taskId)} className={cn(SMALL_BTN, SMALL_BTN_TEXT)}>
-            <GitMerge size={13} aria-hidden />
-            {t('teams.integrate.open')}
+            {p.pr ? <GitPullRequest size={13} aria-hidden /> : <GitMerge size={13} aria-hidden />}
+            {t(p.pr ? 'teams.integrate.openPr' : 'teams.integrate.open')}
           </button>
         </div>
       )}

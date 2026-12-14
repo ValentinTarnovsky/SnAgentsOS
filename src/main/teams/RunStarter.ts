@@ -20,7 +20,7 @@ import { promises as fsp } from 'fs'
 import { delimiter, dirname, join } from 'path'
 import { CLI_ENV } from '@shared/brand'
 import type { FailureInfo } from '@shared/failure'
-import { roleWrites, teamArgv } from '@shared/teamArgv'
+import { CLAUDE_NO_ATTRIBUTION_SETTINGS, roleWrites, teamArgv } from '@shared/teamArgv'
 import { buildRunPrompt, runRulesOf, sysTextEn, systemText, type PhaseInput, type PromptComment, type PromptInput } from '@shared/teamPrompt'
 import type { TeamScope } from '@shared/team-protocol'
 import {
@@ -49,6 +49,9 @@ import type { TaskWorktrees } from './TaskWorktrees'
 import type { TeamDefinitionLoader } from './TeamDefinitionLoader'
 import type { TeamTrust } from './TeamTrust'
 import { actorLabel, boardSummaryOf } from './views'
+
+/** App 2.16.0: the team's Claude settings file (team folder): TeamArgvInput.settingsFile. */
+export const CLAUDE_SETTINGS_FILE = 'claude-settings.json'
 
 /** Newest comments of the target a fresh session gets as its handoff (decision 66; the prompt budget cuts further). */
 const HANDOFF_COMMENTS = 20
@@ -249,6 +252,8 @@ export class RunStarter {
     const task = run.taskId ? io.rt().tasks.find((t) => t.id === run.taskId) : undefined
     const grants = (task?.grants ?? []).filter((g) => g.roleId === run.roleId).map((g) => g.tool)
     const systemFile = run.provider === 'claude' ? join(this.deps.teamDir(teamId), 'runs', `${runId}.system.md`) : undefined
+    // App 2.16.0: the team's commits and pull requests carry no Claude Code attribution (team.md `aiAttribution: false`).
+    const settingsFile = run.provider === 'claude' && trusted.def.aiAttribution === false ? join(this.deps.teamDir(teamId), CLAUDE_SETTINGS_FILE) : undefined
     let argv
     try {
       argv = teamArgv({
@@ -260,6 +265,7 @@ export class RunStarter {
         effort: run.effort,
         session: run.resumed && run.sessionId ? { kind: 'resume', sessionId: run.sessionId } : { kind: 'new', sessionId: run.sessionId },
         systemFile,
+        ...(settingsFile ? { settingsFile } : {}),
         cwd: run.cwd,
         protect: this.deps.protect(),
       })
@@ -290,6 +296,19 @@ export class RunStarter {
       }
       if (!io.check(runId)) return
     }
+    // App 2.16.0: the settings `--settings` names (written again each time: a fixed text, so a file edited by hand heals).
+    if (settingsFile) {
+      try {
+        await fsp.mkdir(dirname(settingsFile), { recursive: true })
+        await fsp.writeFile(settingsFile, CLAUDE_NO_ATTRIBUTION_SETTINGS, 'utf8')
+      } catch (err) {
+        if (!io.check(runId)) return
+        this.deps.log(`run ${runId} settings file failed ${(err as NodeJS.ErrnoException).code ?? 'error'}`)
+        fail('spawnFailed', 'spawnFailed')
+        return
+      }
+      if (!io.check(runId)) return
+    }
 
     // 7. The prompt from the CURRENT store (comments written during the prep are in); QA's diff stat and the
     // branch's behind count are read first (git, own timeouts), the store again after them.
@@ -299,7 +318,7 @@ export class RunStarter {
     let diffStat: TaskDiffStat | undefined
     let behindMain: number | undefined
     if (preTask && this.deps.worktrees) {
-      if (pre.mode === 'qa') {
+      if (pre.mode === 'qa' || pre.mode === 'pr') {
         qaStat = await this.deps.worktrees.qaStat(preTask, pre.cwd)
         // B5: the same range in numbers, kept on the task at R2 for the final OK.
         const ds = await this.deps.worktrees.diffStat(preTask, pre.cwd)
@@ -331,6 +350,9 @@ export class RunStarter {
       where.branch = nowTask.worktree.branch
       where.base = nowTask.worktree.baseBranch
     }
+    // App 2.16.0: a repo that lands as a pull request says so to every run of its tasks.
+    const prRepo = now.taskId ? trusted.def.extraRepos.find((r) => r.id === now.repoId && r.pr !== undefined) : undefined
+    if (prRepo?.pr) where.pr = { upstream: prRepo.pr, draft: prRepo.prDraft === true }
     if (behindMain !== undefined) where.behindMain = behindMain
     // Decision 43: a Lead run on a goal its session has not seen, or a kickoff, reads the goal even on a resumed session
     // (section 1 is skipped there; the system text never carries the goal). B5: what the session read is its own
@@ -452,6 +474,8 @@ export class RunStarter {
         return { mode: 'lead', board: x.board ?? boardSummaryOf(rt) }
       case 'qa':
         return { mode: 'qa', stat: x.qaStat, round: task?.review.round ?? 0, max: task?.review.max ?? 0 }
+      case 'pr':
+        return task?.prText ? { mode: 'pr', stat: x.qaStat, previous: { title: task.prText.title, body: task.prText.body } } : { mode: 'pr', stat: x.qaStat }
       case 'plan': {
         const p = task?.plan
         if (!p || p.status !== 'rejected') return { mode: 'plan' }

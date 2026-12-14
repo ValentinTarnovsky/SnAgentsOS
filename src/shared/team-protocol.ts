@@ -60,12 +60,16 @@ export interface TaskSummary {
   blockedBy: string[]; blocked?: TaskBlockedView; parentId?: string
   createdBy: 'user' | 'system' | string /* agent id */; createdAt: number; updatedAt: number; stateSince: number
   /** `qaAgentId` (B5): the QA agent the task's qa phase runs, so a card names it without the drawer's detail. */
-  userOwned: TaskField[]; review?: { round: number; max: number; qaAgentId?: string }
+  userOwned: TaskField[]; review?: { round: number; max: number; qaAgentId?: string; prAgentId?: string }
   branch?: string; integrated?: boolean
+  /** App 2.16.0: the pull request Integrar opened for the task (the card's chip links it). */
+  pr?: { url: string; number: number; draft: boolean }
   run?: TaskRunRef
   needs: number                                    // teamNeedsRows rows with this taskId
   comments: number; queued: number                 // queued = not yet delivered to its recipient
 }
+/** App 2.16.0: the pull request a final OK opens at Integrar (its repo lands as one): the PR writer's text and where. */
+export interface FinalPrView { title: string; body: string; upstream: string; draft: boolean }
 export interface PlanView { rev: number; text: string; status: TaskPlan['status']; small: boolean; decidedBy?: 'user' | 'lead'; at: number; truncated?: boolean }
 export interface CommentView {
   id: string; author: 'user' | 'system' | string /* agent id */; authorName: string; kind: CommentKind; text: string; sys?: SysText; at: number; queued: boolean
@@ -97,7 +101,7 @@ export interface AgentView {
  */
 export type ApprovalPayloadView =
   | { kind: 'plan'; planRev: number; small: boolean; text: string; truncated?: boolean }
-  | { kind: 'final'; summary: string; stat?: DiffStat; truncated?: boolean }   // stat: the last diff stat a QA run of the task read (B5); absent when none was computed
+  | { kind: 'final'; summary: string; stat?: DiffStat; truncated?: boolean; pr?: FinalPrView }   // stat: the last diff stat a QA run of the task read (B5); absent when none was computed
   | { kind: 'hire'; roleId: string; diff: TeamFileDiff; risks: TeamRiskFlag[] }
   | { kind: 'permission'; roleId: string; tools: string[]; denied?: string[]; truncated?: boolean }   // denied: the shell commands the run was denied (redacted, <= 10 x 300 chars, B5)
   /**
@@ -105,7 +109,7 @@ export type ApprovalPayloadView =
    * With `lastError` (the last attempt failed, B6 review second round): `lastStep` where, `lastLanding` the land mode of
    * a failure at step land whose mode was known (IntegrateStatus.step and .landing).
    */
-  | { kind: 'integrate'; branch: string; base: string; ahead?: number; lastError?: IntegrateError; lastStep?: IntegrateStep; lastLanding?: 'ffOnly' | 'updateRef' }
+  | { kind: 'integrate'; branch: string; base: string; ahead?: number; lastError?: IntegrateError; lastStep?: IntegrateStep; lastLanding?: 'ffOnly' | 'updateRef'; pr?: { upstream: string; draft: boolean } }
 /**
  * rev (Tanda B close, optional like every new wire field): a permission approval's TeamApproval.rev (1 when absent;
  * it grows when a later run merges rules into it), 1 for the other kinds; main always sets it, and a view without one
@@ -127,13 +131,18 @@ export interface QueueItemView { id: string; agentId: string; taskId?: string; r
 /** TaskSummary's `comments` count becomes the comment list here (the count is `comments.length + commentsArchived` plus older pages). */
 export interface TaskDetail extends Omit<TaskSummary, 'comments'> {
   body: string; plan?: PlanView
-  reviewInfo: { round: number; max: number; lastVerdict?: 'approve' | 'changes'; qaAgentId?: string }
+  reviewInfo: { round: number; max: number; lastVerdict?: 'approve' | 'changes'; qaAgentId?: string; prAgentId?: string }
   /** `exists`, `ahead` and `behind` as main last read them (the task op reads them again, cached per tip); a count is absent when unknown. */
   worktree?: { path?: string /* desktop only */; branch: string; base: string; baseBranch: string; ahead?: number; behind?: number; exists: boolean }
   comments: CommentView[]; commentsCursor: string | null; commentsArchived: number
   runs: RunView[]                                  // newest 10
   approvals: ApprovalView[]; cards: CardView[]; grants?: string[]
   integrate?: IntegrateStatus; integratedInfo?: TeamTask['integrated']
+  /**
+   * App 2.16.0: `prTarget` the task lands as a pull request there (its repo's `pr`); `prText` the PR writer's text;
+   * `prInfo` the pull request Integrar opened.
+   */
+  prTarget?: { upstream: string; draft: boolean }; prText?: TeamTask['prText']; prInfo?: TeamTask['pr']
   truncated?: { body?: boolean; plan?: boolean; comments?: number }
 }
 export interface TeamNeedsView {
@@ -173,10 +182,15 @@ export interface IntegratePreview {
    * `files` (base_dirty only): the changed tracked files of the user's checkout or, with none (B6 review), its untracked
    * and ignored files the merge would replace, at most 50; `filesMore` how many more.
    */
-  landing: { mode: 'ffOnly' | 'updateRef' } | { blocked: IntegrateError; path?: string; files?: string[]; filesMore?: number }
+  landing: { mode: 'ffOnly' | 'updateRef' } | PrLanding | { blocked: IntegrateError; path?: string; files?: string[]; filesMore?: number }
   touchesDefinition: boolean                       // the merge changes .snagentsos/team/: landing it makes the team untrusted
   error?: IntegrateError                           // preflight failure: Integrar disabled
 }
+/**
+ * App 2.16.0: a task whose repo lands as a pull request: Integrar pushes the branch to the user's fork as `head`
+ * (`owner:branch`) and opens the pull request on `upstream` against the base, titled `title`.
+ */
+export interface PrLanding { mode: 'pr'; upstream: string; head: string; title: string; draft: boolean }
 /**
  * What the verify runner itself had to do (B6 review), worded by the renderer under the verify step and in the error
  * view (the English line stays in the verify log only, never in the tail): `leftStopped` / `leftLetGo` a process the
@@ -188,8 +202,10 @@ export interface IntegrateProgressEvt {
   teamId: string; taskId: string; integrationId: string; step: IntegrateStep; state: IntegrateStepState; at: number
   logTail?: string                                 // verify output tail, redacted, <= 8 KB
   /** `landing`: `land` in `ok` (how it landed) and, since the B6 review second round, in `failed` when the mode was known. */
-  files?: string[]; error?: IntegrateError; mergeSha?: string; landing?: 'ffOnly' | 'updateRef' | 'alreadyMerged'
+  files?: string[]; error?: IntegrateError; mergeSha?: string; landing?: 'ffOnly' | 'updateRef' | 'alreadyMerged' | 'pr'
   verifyNote?: VerifyNote                          // step 'verify', its end (ok or failed); absent when the runner had nothing to say
+  /** App 2.16.0: step `pr` ok, the pull request it opened (or found open for the same branch). */
+  prUrl?: string
 }
 /**
  * workspaceId is chosen by main (plan 3.10.2): rt.workspaceId when it still exists in config, else the first config

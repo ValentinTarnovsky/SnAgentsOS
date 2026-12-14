@@ -1662,6 +1662,35 @@ async function leadGoalChecks() {
   w.svc.dispose()
 }
 
+// App 2.16.0: `aiAttribution: false` in team.md -> main writes the team's Claude settings file and a Claude run gets
+// --settings <it> (no Co-Authored-By trailer, no PR footer); a team without the key never does.
+async function attributionChecks() {
+  const w = await world('attribution')
+  w.use({ steps: [{ echoArgv: true }, { fixture: 'claude-simple.jsonl', rewriteSession: true }] })
+  const before = await w.runNow('lead')
+  await w.waitEnded(before.runId)
+  const settings = path.join(w.data, 'teams', w.teamId, 'claude-settings.json')
+  const argv0 = w.logLines(before.runId).find((l) => l && l.type === 'fake.argv')?.argv ?? []
+  check(argv0.length > 0 && !argv0.includes('--settings') && !fs.existsSync(settings), 'no aiAttribution key: no --settings, no settings file', argv0)
+  const teamMd = path.join(w.repo, '.snagentsos', 'team', 'team.md')
+  const text = fs.readFileSync(teamMd, 'utf8')
+  check(/^---\r?\n/.test(text), 'the written team.md opens with its front matter')
+  fs.writeFileSync(teamMd, text.replace(/^---\r?\n/, '---\naiAttribution: false\n'))
+  const diff = await w.svc.request({ op: 'trustDiff', teamId: w.teamId }, 'desktop')
+  const tr = await w.svc.request({ op: 'trust', teamId: w.teamId, sha256: diff.trust.sha256 }, 'desktop')
+  check(tr.ok && w.svc.trusted(w.teamId).def.aiAttribution === false, 'aiAttribution: false trusted', tr)
+  w.use({ steps: [{ echoArgv: true }, { fixture: 'claude-simple.jsonl', rewriteSession: true }] })
+  const after = await w.runNow('lead')
+  check(after.ok, `a Lead run after (${JSON.stringify(after)})`)
+  await w.waitEnded(after.runId)
+  const argv1 = w.logLines(after.runId).find((l) => l && l.type === 'fake.argv')?.argv ?? []
+  const i = argv1.indexOf('--settings')
+  check(i > 0 && path.resolve(argv1[i + 1]) === path.resolve(settings), 'aiAttribution: false -> --settings <team folder>/claude-settings.json', argv1)
+  const body = fs.existsSync(settings) ? JSON.parse(fs.readFileSync(settings, 'utf8')) : null
+  check(body && body.attribution.commit === '' && body.attribution.pr === '' && body.includeCoAuthoredBy === false, 'the settings file blanks the attribution', body)
+  w.svc.dispose()
+}
+
 // The orphan check of decision 64 settling after the first pass (finding 7): with autonomy on and a probe that
 // answers late, no pass resumes the reaped run's session before it settles; it pokes when it settles.
 async function orphanWaitChecks() {
@@ -2750,6 +2779,7 @@ async function main() {
     await graceReadChecks()
     await hintsChecks()
     await qaStatChecks()
+    await attributionChecks()
     console.log(`PASS: ${checks} teams runner checks (fake agent lifecycle, watch, stop tree, linger, drain, max, prep CAS, session conflict, CLI off, gates, Labs off/on, shutdownSync, install, thaw, reaper, orphans, big result, RunLog cut, team scope, usage today, runs paging, remove wait, policy rows, no signal after exit, a heartbeat is no sign of life; B4: task worktrees and the exec resume, write locks, tree mark, extra repo, a re-created team, runs in series within the caps, Por despachar, kickoff, triage, prep failure backoff, one sessionConflict card; integration: Frenar opens no card, a stale owned tree disowned, a re-wake keeps its request across a reload, a prep failure gives its wake mark back; review: Descartar offers the next level, a resumed kickoff reads the goal, no resume before the orphan check settles, a tree made after its team's removal disowned, Retomar a stopped task; B5: the Codex block at close, permission approval and grant, views of an ended task, hire apply and re-trust, applying at load, notices once and none after a restart, the Lead reply, lead escalation, the goal per Lead session, the Bash hint, prep failure cards; B5 integration: Retomar lifts the prep backoff, no delivery in the grace, the escape hint, the denied command, the grant system hint, the QA diff stat; fourth round: nothing to grant; fifth round: a token shape in a Codex block masked; sixth round: live tokens masked in runPage and runAppend, a Codex block action with a live token refused, a Read deny per secret of the data folder; seventh round: the summary and the Lead reply masked, the cmd.exe line guard; review: the snaos.note record of key and vars, stale hires cancelled at a re-trust, no permission rule with a secret; second review round: an apply whose base a trust replaced cancelled stale, stale hires cancelled at load; runtime fixes: a run waits on its permission approval, the reject wake and hint, the user's kickoff apart from a goal change)`)
   } finally {
     // dispose() is idempotent: it kills what a failed section left running (the supervisor's tree kill).
